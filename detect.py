@@ -6,7 +6,6 @@ from models.experimental import *
 from utils.datasets import *
 from utils.utils import *
 
-
 def detect(save_img=False):
     out, source, weights, view_img, save_txt, imgsz = \
         opt.output, opt.source, opt.weights, opt.view_img, opt.save_txt, opt.img_size
