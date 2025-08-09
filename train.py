@@ -14,12 +14,18 @@ from utils import google_utils
 from utils.datasets import *
 from utils.utils import *
 
-mixed_precision = True
-try:  # Mixed precision training https://github.com/NVIDIA/apex
-    from apex import amp
-except:
-    print('Apex recommended for faster mixed precision training: https://github.com/NVIDIA/apex')
-    mixed_precision = False  # not installed
+
+import warnings
+warnings.filterwarnings("ignore",
+                        category=FutureWarning,
+                        message="torch.cuda.memory_cached has been renamed")
+
+mixed_precision = False
+# try:  # Mixed precision training https://github.com/NVIDIA/apex
+#     from apex import amp
+# except:
+#     print('Apex recommended for faster mixed precision training: https://github.com/NVIDIA/apex')
+#     mixed_precision = False  # not installed
 
 # Hyperparameters
 hyp = {'optimizer': 'SGD',  # ['adam', 'SGD', None] if none, default is SGD

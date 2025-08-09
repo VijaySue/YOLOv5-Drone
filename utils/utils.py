@@ -913,7 +913,17 @@ def output_to_target(output, width, height):
 
                 targets.append([i, cls, x, y, w, h, conf])
 
-    return np.array(targets)
+    targets_cpu = []
+    for sublist in targets:
+        sublist_cpu = []
+        for item in sublist:
+            if isinstance(item, torch.Tensor) and item.is_cuda:
+                sublist_cpu.append(item.cpu())
+            else:
+                sublist_cpu.append(item)
+        targets_cpu.append(sublist_cpu)
+
+    return np.array(targets_cpu)
 
 
 def increment_dir(dir, comment=''):
