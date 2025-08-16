@@ -202,10 +202,10 @@ class PX4NavigationController:
         camera_pitch_deg = -30.0  # 相机向下倾斜30度
         camera_pitch_rad = math.radians(camera_pitch_deg)
         
-        # 固定翼飞机参数 - 增加速度到10m/s
-        min_airspeed = 10.0  # 最小安全飞行速度 (m/s)
-        cruise_airspeed = 10.0  # 巡航速度 (m/s)
-        max_airspeed = 10.0  # 最大速度 (m/s)
+        # 固定翼飞机参数 - 降低速度到1m/s进行精准控制测试
+        min_airspeed = 1.0  # 最小安全飞行速度 (m/s)
+        cruise_airspeed = 1.0  # 巡航速度 (m/s)
+        max_airspeed = 1.0  # 最大速度 (m/s)
         
         # 检查是否在死区内
         if abs(offset.distance_pixels) < self.deadzone_pixels:
@@ -254,13 +254,28 @@ class PX4NavigationController:
         # 将目标俯仰角转换为垂直速度命令
         # 正的俯仰角对应下降（正的velocity_z）
         # 负的俯仰角对应上升（负的velocity_z）
-        if target_pitch_angle > 0:  # 需要俯冲
+        
+        # 检查目标在图像中的垂直位置
+        if offset.normalized_y < 0:  # 目标在图像上方
+            # 目标在上方时，应该上升而不是下降
+            # 使用非线性映射增强响应
+            pitch_factor = min(1.0, abs(offset.normalized_y))  # 归一化到[0,1]
+            pitch_factor = pitch_factor * pitch_factor  # 平方增强响应
+            
+            # 上升速度与目标位置成正比
+            velocity_z = -pitch_factor * 1.0  # 最大1.0 m/s上升速度
+            
+            # 记录控制信息
+            pitch_control = target_pitch_angle  # 直接使用计算出的俯仰角
+            print(f"[高度控制] 目标位置: 上方, 垂直速度: {velocity_z:.2f} m/s")
+            
+        elif target_pitch_angle > 0:  # 需要俯冲
             # 使用非线性映射增强响应
             pitch_factor = min(1.0, target_pitch_angle / 45.0)  # 归一化到[0,1]
             pitch_factor = pitch_factor * pitch_factor  # 平方增强响应
             
             # 下降速度与俯仰角成正比
-            velocity_z = pitch_factor * 5.0  # 最大5.0 m/s下降速度
+            velocity_z = pitch_factor * 1.0  # 最大1.0 m/s下降速度
             
             # 记录控制信息
             pitch_control = target_pitch_angle  # 直接使用计算出的俯仰角
@@ -272,7 +287,7 @@ class PX4NavigationController:
             pitch_factor = pitch_factor * pitch_factor  # 平方增强响应
             
             # 上升速度与俯仰角成正比
-            velocity_z = -pitch_factor * 3.0  # 最大3.0 m/s上升速度
+            velocity_z = -pitch_factor * 1.0  # 最大1.0 m/s上升速度
             
             # 记录控制信息
             pitch_control = target_pitch_angle  # 直接使用计算出的俯仰角
@@ -296,16 +311,16 @@ class PX4NavigationController:
         # 当目标在图像边缘时(±45度视角)，使用最大60度横滚角
         roll_control = enhanced_x * 60.0  # 最大±60度横滚角
         
-        # 转换为横向控制命令 - 增加横向速度范围
-        velocity_y = enhanced_x * 5.0  # 最大±5.0 m/s横向速度（增加速度）
+        # 转换为横向控制命令 - 限制在1m/s范围内
+        velocity_y = enhanced_x * 1.0  # 最大±1.0 m/s横向速度
         
         # 计算偏航角速度 - 对应于方向舵控制
         # 使用更大的偏航角速度
         yaw_rate = enhanced_x * 45.0  # 最大±45度/秒偏航角速度（增加角速度）
         
         # 横滚和俯仰控制转换为速度命令后的限制
-        velocity_y = max(-5.0, min(5.0, velocity_y))  # 限制横滚引起的横向速度（增加限制范围）
-        velocity_z = max(-10.0, min(3.0, velocity_z))  # 限制下降速度，保持上升速度
+        velocity_y = max(-1.0, min(1.0, velocity_y))  # 限制横滚引起的横向速度
+        velocity_z = max(-1.0, min(1.0, velocity_z))  # 限制垂直速度
         
         # 偏航角速度限制
         yaw_rate = max(-45.0, min(45.0, yaw_rate))  # 限制偏航角速度（增加限制范围）
