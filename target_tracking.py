@@ -190,7 +190,7 @@ class PX4NavigationController:
     
     def calculate_control_commands(self, offset: OffsetResult) -> Dict[str, float]:
         """
-        根据脱靶量计算PX4控制命令
+        根据脱靶量计算PX4控制命令 - 针对固定翼飞机优化
         
         Args:
             offset: 脱靶量计算结果
@@ -200,65 +200,93 @@ class PX4NavigationController:
         """
         # 相机俯仰角为-30度，需要考虑这个角度对控制的影响
         camera_pitch_deg = -30.0  # 相机向下倾斜30度
+        camera_pitch_rad = math.radians(camera_pitch_deg)
+        
+        # 固定翼飞机参数
+        min_airspeed = 10.0  # 最小安全飞行速度 (m/s)
+        cruise_airspeed = 15.0  # 巡航速度 (m/s)
+        max_airspeed = 25.0  # 最大速度 (m/s)
         
         # 检查是否在死区内
         if abs(offset.distance_pixels) < self.deadzone_pixels:
             return {
-                'velocity_x': 1.0,  # 即使目标居中也保持前进速度
+                'velocity_x': cruise_airspeed,  # 保持巡航速度
                 'velocity_y': 0.0,
-                'velocity_z': 0.0,  # 不需要上下移动
+                'velocity_z': 0.0,
                 'yaw_rate': 0.0,
                 'status': 'target_centered'
             }
         
-        # 设置基础前进速度
-        base_velocity_x = 1.0  # 基础前进速度 (m/s)
+        # 设置基础前进速度 - 固定翼必须保持最小飞行速度
+        base_velocity_x = cruise_airspeed
         
-        # 根据目标大小调整前进速度 - 目标越大（越近）速度越快
-        # 目标占比越大，加速因子越大
-        target_size_factor = 1.0 + min(offset.target_size_ratio * 15, 2.0)  # 限制加速因子
+        # 根据目标大小调整前进速度 - 目标越大（越近）速度可以适当调整
+        # 但必须保持在固定翼安全飞行速度范围内
+        target_size_factor = 1.0 + min(offset.target_size_ratio * 5, 0.5)  # 限制速度变化范围
         velocity_x = base_velocity_x * target_size_factor
         
-        # 确保最小前进速度
-        velocity_x = max(0.8, velocity_x)
+        # 确保速度在固定翼安全范围内
+        velocity_x = max(min_airspeed, min(velocity_x, max_airspeed))
         
-        # 计算左右移动速度 - 直接使用归一化偏移量
-        # 目标在右侧(+x)时，需要向右移动(+y)
-        velocity_y = offset.normalized_x * 1.5  # 增加响应速度
+        # 固定翼飞机的控制逻辑 - 使用副翼、方向舵和升降舵控制
         
-        # 计算上下移动速度 - 考虑相机俯仰角的影响
-        # 当相机向下倾斜时，图像中的y轴偏移同时影响前进速度和上下移动
-        # 目标在图像下方(+y)时，可能需要向下移动(+z)或减小前进速度
+        # 计算横滚控制（副翼）- 对应于左右移动
+        # 对于固定翼，我们不直接控制横向速度，而是控制横滚角
+        # 将归一化偏移转换为横滚角控制
+        roll_control = offset.normalized_x * 20.0  # 最大±20度横滚角
         
-        # 根据相机俯仰角计算垂直分量
-        # 当目标在图像下方，且相机向下倾斜时，需要适当减小前进速度
+        # 转换为横向控制命令 - 在PX4中通过velocity_y表示
+        velocity_y = roll_control / 20.0 * 5.0  # 将角度控制转换为速度控制
+        
+        # 计算俯仰控制（升降舵）- 对应于上下移动
+        # 考虑相机俯仰角的影响
         if offset.normalized_y > 0:  # 目标在图像下方
-            # 减小前进速度，因为目标可能在无人机下方
-            velocity_x_correction = -offset.normalized_y * 0.5
-            velocity_x = max(0.5, velocity_x + velocity_x_correction)
+            # 目标在图像下方，需要向下俯冲
+            pitch_control = offset.normalized_y * 15.0  # 最大15度俯冲角
             
-            # 向下移动以接近目标
-            velocity_z = offset.normalized_y * 0.5  # 正值表示向下移动
+            # 同时可能需要减小速度
+            velocity_x_correction = -offset.normalized_y * 0.3 * cruise_airspeed
+            velocity_x = max(min_airspeed, velocity_x + velocity_x_correction)
+            
+            # 转换为垂直速度控制
+            velocity_z = pitch_control / 15.0 * 3.0  # 正值表示向下
         else:  # 目标在图像上方
-            # 可能需要向上移动或增加前进速度
-            velocity_z = offset.normalized_y * 0.5  # 负值表示向上移动
+            # 目标在图像上方，需要拉起
+            pitch_control = offset.normalized_y * 10.0  # 最大10度拉起角
+            
+            # 可能需要增加速度以保持高度
+            velocity_x_boost = -offset.normalized_y * 0.2 * cruise_airspeed
+            velocity_x = min(max_airspeed, velocity_x + velocity_x_boost)
+            
+            # 转换为垂直速度控制
+            velocity_z = pitch_control / 10.0 * 2.0  # 负值表示向上
         
-        # 计算偏航角速度 - 用于快速对准目标
-        # 目标在右侧时，需要向右偏航(正值)
-        yaw_rate = offset.normalized_x * self.max_angular_velocity * 0.8
+        # 计算偏航角速度 - 对应于方向舵控制
+        # 固定翼飞机的偏航控制需要更加平缓
+        yaw_rate = offset.normalized_x * 15.0  # 最大±15度/秒偏航角速度
         
-        # 限制速度
-        velocity_x = max(-self.max_velocity, min(self.max_velocity, velocity_x))
-        velocity_y = max(-self.max_velocity, min(self.max_velocity, velocity_y))
-        velocity_z = max(-0.5, min(0.5, velocity_z))  # 限制垂直速度
-        yaw_rate = max(-self.max_angular_velocity, min(self.max_angular_velocity, yaw_rate))
+        # 限制控制输出 - 固定翼飞机需要更严格的限制
+        # 前进速度必须保持在安全范围内
+        velocity_x = max(min_airspeed, min(max_airspeed, velocity_x))
         
+        # 横滚和俯仰控制转换为速度命令后的限制
+        velocity_y = max(-3.0, min(3.0, velocity_y))  # 限制横滚引起的横向速度
+        velocity_z = max(-2.0, min(2.0, velocity_z))  # 限制俯仰引起的垂直速度
+        
+        # 偏航角速度限制
+        yaw_rate = max(-15.0, min(15.0, yaw_rate))  # 限制偏航角速度
+        
+        # 为固定翼飞机添加额外的控制参数
         return {
-            'velocity_x': velocity_x,
-            'velocity_y': velocity_y,
-            'velocity_z': velocity_z,
-            'yaw_rate': yaw_rate,
-            'status': 'tracking'
+            'velocity_x': velocity_x,  # 前进速度 (m/s)
+            'velocity_y': velocity_y,  # 横向控制 (对应副翼)
+            'velocity_z': velocity_z,  # 垂直控制 (对应升降舵)
+            'yaw_rate': yaw_rate,     # 偏航控制 (对应方向舵)
+            'roll_angle': roll_control,  # 横滚角 (度)
+            'pitch_angle': pitch_control if 'pitch_control' in locals() else 0.0,  # 俯仰角 (度)
+            'airspeed': velocity_x,    # 空速 (m/s)
+            'status': 'tracking',
+            'aircraft_type': 'fixed_wing'  # 标识为固定翼飞机
         }
     
     def generate_mavlink_commands(self, commands: Dict[str, float]) -> str:

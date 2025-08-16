@@ -436,9 +436,13 @@ async def main():
                                 # 检查是否有垂直速度参数
                                 vz = commands.get('velocity_z', 0.0)
                                 
+                                # 限制垂直速度在安全范围内
+                                vz = max(min(vz, 1.0), -1.0)  # 限制垂直速度在±1.0 m/s
+                                
                                 # 发送命令
                                 if await px4_sender.send_command(vx, vy, vz, yaw_rate):
                                     print(f"[PX4] 已发送控制命令: vx={vx:.2f}, vy={vy:.2f}, vz={vz:.2f}, yaw_rate={yaw_rate:.2f}")
+                                    print(f"[高度控制] 目标位置: {'上方' if offset.normalized_y < 0 else '下方'}, 垂直速度: {vz:.2f} m/s")
                             
                             last_control_time = current_time
                         else:
