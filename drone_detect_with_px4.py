@@ -352,11 +352,31 @@ async def main():
                 else:
                     print("[推理] 未检测到目标", flush=True)
                     
-                    # 如果之前检测到目标但现在丢失，且在自动攻击模式下，继续保持控制一段时间
+                    # 如果之前检测到目标但现在丢失，且在自动攻击模式下，继续保持当前姿态前进
                     if navigation_active and auto_attack_mode:
-                        # 继续向前飞行一段时间，尝试重新获取目标
+                        # 继续保持当前姿态前进，包括俯仰角和横滚角
                         if px4_control_active:
-                            await px4_sender.send_command(1.0, 0.0, 0.0, 0.0)  # 快速前进
+                            # 获取上一次的控制命令，保持所有控制参数不变
+                            # 注意：这里我们不设置vz=0，而是保持上一次的垂直速度控制
+                            # 这样可以保持当前的俯仰角和横滚角
+                            
+                            # 创建一个静态变量来存储最后一次的控制命令
+                            if not hasattr(main, "last_control_commands"):
+                                main.last_control_commands = {
+                                    "vx": 1.0,  # 保持1m/s前进速度
+                                    "vy": 0.0,
+                                    "vz": 0.0,
+                                    "yaw_rate": 0.0
+                                }
+                            
+                            # 使用最后一次的控制命令，但确保前进速度为1m/s
+                            await px4_sender.send_command(
+                                1.0,  # 固定为1m/s前进速度
+                                main.last_control_commands["vy"],  # 保持横滚角
+                                main.last_control_commands["vz"],  # 保持俯仰角
+                                main.last_control_commands["yaw_rate"]  # 保持偏航角速度
+                            )
+                            print(f"[系统] 目标丢失，保持当前姿态继续前进 - 俯仰:{main.last_control_commands['vz']:.2f}, 横滚:{main.last_control_commands['vy']:.2f}")
 
             # 绘制检测结果和导航信息
             if last_dets is not None and len(last_dets):
@@ -443,6 +463,16 @@ async def main():
                                 if await px4_sender.send_command(vx, vy, vz, yaw_rate):
                                     print(f"[PX4] 已发送控制命令: vx={vx:.2f}, vy={vy:.2f}, vz={vz:.2f}, yaw_rate={yaw_rate:.2f}")
                                     print(f"[高度控制] 目标位置: {'上方' if offset.normalized_y < 0 else '下方'}, 垂直速度: {vz:.2f} m/s")
+                                    
+                                    # 保存最后一次的控制命令，用于目标丢失时保持姿态
+                                    if not hasattr(main, "last_control_commands"):
+                                        main.last_control_commands = {}
+                                    main.last_control_commands = {
+                                        "vx": vx,
+                                        "vy": vy,
+                                        "vz": vz,
+                                        "yaw_rate": yaw_rate
+                                    }
                             
                             last_control_time = current_time
                         else:
