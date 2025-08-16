@@ -428,16 +428,16 @@ async def main():
                             
                             # 发送控制命令到PX4
                             if px4_control_active:
-                                # 将速度限制在安全范围内
-                                vx = max(min(commands['velocity_x'], 2.0), -2.0)
-                                vy = max(min(commands['velocity_y'], 2.0), -2.0)
-                                yaw_rate = max(min(commands['yaw_rate'], 30.0), -30.0)
+                                # 固定翼飞机需要更高的速度限制
+                                vx = max(min(commands['velocity_x'], 30.0), -30.0)  # 增加到30m/s
+                                vy = max(min(commands['velocity_y'], 15.0), -15.0)  # 增加到15m/s
+                                yaw_rate = max(min(commands['yaw_rate'], 45.0), -45.0)  # 增加到45度/秒
                                 
                                 # 检查是否有垂直速度参数
                                 vz = commands.get('velocity_z', 0.0)
                                 
-                                # 限制垂直速度在安全范围内
-                                vz = max(min(vz, 1.0), -1.0)  # 限制垂直速度在±1.0 m/s
+                                # 固定翼飞机需要更大的垂直速度范围
+                                vz = max(min(vz, 10.0), -8.0)  # 增加垂直速度限制到+10.0/-8.0 m/s
                                 
                                 # 发送命令
                                 if await px4_sender.send_command(vx, vy, vz, yaw_rate):

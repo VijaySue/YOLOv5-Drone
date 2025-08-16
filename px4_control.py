@@ -212,11 +212,11 @@ class PX4Controller:
             return False
         
         try:
-            # 限制速度和角速度，减轻系统负担
-            vx = max(min(vx, 1.0), -1.0)  # 限制最大速度为1m/s
-            vy = max(min(vy, 1.0), -1.0)
-            vz = max(min(vz, 0.5), -0.5)  # 垂直速度限制更严格
-            yaw_rate = max(min(yaw_rate, 15.0), -15.0)  # 限制角速度
+            # 固定翼飞机需要更高的速度限制
+            vx = max(min(vx, 30.0), -30.0)  # 增加最大速度至30m/s
+            vy = max(min(vy, 15.0), -15.0)  # 横向速度限制为15m/s
+            vz = max(min(vz, 10.0), -8.0)   # 垂直速度大幅提高
+            yaw_rate = max(min(yaw_rate, 45.0), -45.0)  # 增加角速度限制
             
             # 将角度转换为弧度
             yaw_rate_rad = yaw_rate * 3.14159 / 180.0

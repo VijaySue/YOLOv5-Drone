@@ -202,10 +202,10 @@ class PX4NavigationController:
         camera_pitch_deg = -30.0  # 相机向下倾斜30度
         camera_pitch_rad = math.radians(camera_pitch_deg)
         
-        # 固定翼飞机参数
+        # 固定翼飞机参数 - 调整速度范围
         min_airspeed = 10.0  # 最小安全飞行速度 (m/s)
-        cruise_airspeed = 15.0  # 巡航速度 (m/s)
-        max_airspeed = 25.0  # 最大速度 (m/s)
+        cruise_airspeed = 20.0  # 巡航速度 (m/s)
+        max_airspeed = 30.0  # 最大速度 (m/s)
         
         # 检查是否在死区内
         if abs(offset.distance_pixels) < self.deadzone_pixels:
@@ -232,49 +232,72 @@ class PX4NavigationController:
         
         # 计算横滚控制（副翼）- 对应于左右移动
         # 对于固定翼，我们不直接控制横向速度，而是控制横滚角
-        # 将归一化偏移转换为横滚角控制
-        roll_control = offset.normalized_x * 20.0  # 最大±20度横滚角
+        # 将归一化偏移转换为横滚角控制 - 进一步增加角度范围
+        roll_control = offset.normalized_x * 45.0  # 最大±45度横滚角（大幅增加）
         
         # 转换为横向控制命令 - 在PX4中通过velocity_y表示
-        velocity_y = roll_control / 20.0 * 5.0  # 将角度控制转换为速度控制
+        velocity_y = roll_control / 45.0 * 15.0  # 将角度控制转换为速度控制（大幅增加）
         
         # 计算俯仰控制（升降舵）- 对应于上下移动
         # 考虑相机俯仰角的影响
-        if offset.normalized_y > 0:  # 目标在图像下方
-            # 目标在图像下方，需要向下俯冲
-            pitch_control = offset.normalized_y * 15.0  # 最大15度俯冲角
+        # 修复上下控制逻辑 - 完全重写这部分
+        # 注意：相机向下倾斜30度，所以图像上方实际对应飞机前上方，图像下方对应飞机前下方
+        
+        # 反转Y轴控制逻辑，使其更符合直觉
+        # 当目标在图像上方时，飞机需要向上飞（负的velocity_z）
+        # 当目标在图像下方时，飞机需要向下飞（正的velocity_z）
+        
+        # 完全重写高度控制逻辑，使用极端参数
+        # 注意：我们需要反转Y轴的控制逻辑
+        
+        # 增加非线性响应，使小偏移也能产生足够的控制量
+        # 使用平方函数增强响应
+        if offset.normalized_y > 0:  # 目标在图像下方 - 需要向下
+            # 使用平方函数增强响应
+            enhanced_y = min(1.0, offset.normalized_y * 1.5)  # 增强偏移量
+            enhanced_y = enhanced_y * enhanced_y * math.copysign(1.0, enhanced_y)  # 平方并保持符号
             
-            # 同时可能需要减小速度
-            velocity_x_correction = -offset.normalized_y * 0.3 * cruise_airspeed
-            velocity_x = max(min_airspeed, velocity_x + velocity_x_correction)
+            # 极端俯冲角度 - 接近飞机物理极限
+            pitch_control = enhanced_y * 80.0  # 最大80度俯冲角（极端增加）
             
-            # 转换为垂直速度控制
-            velocity_z = pitch_control / 15.0 * 3.0  # 正值表示向下
-        else:  # 目标在图像上方
-            # 目标在图像上方，需要拉起
-            pitch_control = offset.normalized_y * 10.0  # 最大10度拉起角
+            # 极端下降速度 - 接近飞机物理极限
+            velocity_z = enhanced_y * 20.0  # 最大20.0 m/s下降速度（极端增加）
             
-            # 可能需要增加速度以保持高度
-            velocity_x_boost = -offset.normalized_y * 0.2 * cruise_airspeed
-            velocity_x = min(max_airspeed, velocity_x + velocity_x_boost)
+            # 调整前进速度 - 俯冲时可以稍微增加速度
+            velocity_x = cruise_airspeed * (1.0 + enhanced_y * 0.2)  # 最多增加20%速度
             
-            # 转换为垂直速度控制
-            velocity_z = pitch_control / 10.0 * 2.0  # 负值表示向上
+            print(f"[高度控制] 目标在下方 - 俯冲角度: {pitch_control:.1f}°, 下降速度: {velocity_z:.1f} m/s")
+            
+        else:  # 目标在图像上方 - 需要向上
+            # 使用平方函数增强响应
+            enhanced_y = min(1.0, abs(offset.normalized_y) * 1.5)  # 增强偏移量
+            enhanced_y = enhanced_y * enhanced_y * math.copysign(1.0, offset.normalized_y)  # 平方并保持符号
+            
+            # 极端拉起角度 - 接近飞机物理极限
+            pitch_control = enhanced_y * 70.0  # 最大70度拉起角（极端增加）
+            
+            # 极端上升速度 - 接近飞机物理极限
+            velocity_z = enhanced_y * 18.0  # 最大18.0 m/s上升速度（极端增加）
+            
+            # 调整前进速度 - 拉起时需要保持足够的速度以防失速
+            velocity_x = max(cruise_airspeed, cruise_airspeed * (1.0 + abs(enhanced_y) * 0.1))
+            
+            print(f"[高度控制] 目标在上方 - 拉起角度: {pitch_control:.1f}°, 上升速度: {velocity_z:.1f} m/s")
         
         # 计算偏航角速度 - 对应于方向舵控制
-        # 固定翼飞机的偏航控制需要更加平缓
-        yaw_rate = offset.normalized_x * 15.0  # 最大±15度/秒偏航角速度
+        # 固定翼飞机的偏航控制 - 进一步增加响应速度
+        yaw_rate = offset.normalized_x * 45.0  # 最大±45度/秒偏航角速度（大幅增加）
         
         # 限制控制输出 - 固定翼飞机需要更严格的限制
         # 前进速度必须保持在安全范围内
         velocity_x = max(min_airspeed, min(max_airspeed, velocity_x))
         
-        # 横滚和俯仰控制转换为速度命令后的限制
-        velocity_y = max(-3.0, min(3.0, velocity_y))  # 限制横滚引起的横向速度
-        velocity_z = max(-2.0, min(2.0, velocity_z))  # 限制俯仰引起的垂直速度
+        # 横滚和俯仰控制转换为速度命令后的限制 - 使用极端参数
+        velocity_y = max(-15.0, min(15.0, velocity_y))  # 保持横滚引起的横向速度限制
+        velocity_z = max(-18.0, min(20.0, velocity_z))  # 极端垂直速度限制
         
-        # 偏航角速度限制
-        yaw_rate = max(-15.0, min(15.0, yaw_rate))  # 限制偏航角速度
+        # 偏航角速度限制 - 进一步增加限制范围
+        yaw_rate = max(-45.0, min(45.0, yaw_rate))  # 大幅增加偏航角速度限制
         
         # 为固定翼飞机添加额外的控制参数
         return {
