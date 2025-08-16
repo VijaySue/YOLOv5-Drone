@@ -6,6 +6,7 @@ import torch
 import torch.backends.cudnn as cudnn
 import time
 import asyncio
+import math
 from pathlib import Path
 from threading import Thread
 import queue
@@ -219,6 +220,13 @@ async def main():
     client.confirmConnection()
     print("✅ AirSim连接成功")
     
+    # 设置相机角度 - 向下倾斜30度以便更好地看到目标
+    client.simSetCameraPose("fpv_cam", airsim.Pose(
+        airsim.Vector3r(0.4, 0, 0),  # 位置：前方0.4米
+        airsim.to_quaternion(math.radians(-30), 0, 0)  # 俯仰角-30度(向下)
+    ))
+    print("[相机] 已设置相机俯仰角为-30度(向下)")
+    
     # 获取图像尺寸
     test_img = client.simGetImages([airsim.ImageRequest('fpv_cam', airsim.ImageType.Scene, False, False)])
     if test_img and len(test_img) > 0:
@@ -330,10 +338,13 @@ async def main():
                         
                         # 启动Offboard模式接管控制 - 使用await确保完成
                         if not px4_sender.is_offboard:
+                            print("[系统] 尝试启动Offboard模式接管控制...")
                             offboard_success = await px4_sender.start_offboard()
                             if offboard_success:
                                 px4_control_active = True
                                 print("[系统] ⚠️ 已接管飞机控制！开始执行攻击")
+                                # 立即发送一个前进命令，确保控制生效
+                                await px4_sender.send_command(1.0, 0.0, 0.0, 0.0)
                             else:
                                 print("[系统] ⚠️ 无法接管控制！请检查飞机状态")
                                 navigation_active = False
@@ -422,9 +433,12 @@ async def main():
                                 vy = max(min(commands['velocity_y'], 2.0), -2.0)
                                 yaw_rate = max(min(commands['yaw_rate'], 30.0), -30.0)
                                 
+                                # 检查是否有垂直速度参数
+                                vz = commands.get('velocity_z', 0.0)
+                                
                                 # 发送命令
-                                if await px4_sender.send_command(vx, vy, 0.0, yaw_rate):
-                                    print(f"[PX4] 已发送控制命令: vx={vx:.2f}, vy={vy:.2f}, yaw_rate={yaw_rate:.2f}")
+                                if await px4_sender.send_command(vx, vy, vz, yaw_rate):
+                                    print(f"[PX4] 已发送控制命令: vx={vx:.2f}, vy={vy:.2f}, vz={vz:.2f}, yaw_rate={yaw_rate:.2f}")
                             
                             last_control_time = current_time
                         else:

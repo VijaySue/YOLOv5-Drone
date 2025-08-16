@@ -198,40 +198,65 @@ class PX4NavigationController:
         Returns:
             Dict: 包含控制命令的字典
         """
+        # 相机俯仰角为-30度，需要考虑这个角度对控制的影响
+        camera_pitch_deg = -30.0  # 相机向下倾斜30度
+        
         # 检查是否在死区内
         if abs(offset.distance_pixels) < self.deadzone_pixels:
             return {
-                'velocity_x': 0.5,  # 即使目标居中也保持前进速度
+                'velocity_x': 1.0,  # 即使目标居中也保持前进速度
                 'velocity_y': 0.0,
+                'velocity_z': 0.0,  # 不需要上下移动
                 'yaw_rate': 0.0,
                 'status': 'target_centered'
             }
         
-        # PID控制计算
-        velocity_y = self.pid_y.update(-offset.normalized_x)  # 左右移动(负号因为图像坐标系)
-        
         # 设置基础前进速度
-        base_velocity_x = 0.5  # 基础前进速度 (m/s)
+        base_velocity_x = 1.0  # 基础前进速度 (m/s)
         
         # 根据目标大小调整前进速度 - 目标越大（越近）速度越快
         # 目标占比越大，加速因子越大
-        target_size_factor = 1.0 + min(offset.target_size_ratio * 20, 3.0)  # 限制加速因子
+        target_size_factor = 1.0 + min(offset.target_size_ratio * 15, 2.0)  # 限制加速因子
         velocity_x = base_velocity_x * target_size_factor
         
         # 确保最小前进速度
-        velocity_x = max(0.5, velocity_x)
+        velocity_x = max(0.8, velocity_x)
+        
+        # 计算左右移动速度 - 直接使用归一化偏移量
+        # 目标在右侧(+x)时，需要向右移动(+y)
+        velocity_y = offset.normalized_x * 1.5  # 增加响应速度
+        
+        # 计算上下移动速度 - 考虑相机俯仰角的影响
+        # 当相机向下倾斜时，图像中的y轴偏移同时影响前进速度和上下移动
+        # 目标在图像下方(+y)时，可能需要向下移动(+z)或减小前进速度
+        
+        # 根据相机俯仰角计算垂直分量
+        # 当目标在图像下方，且相机向下倾斜时，需要适当减小前进速度
+        if offset.normalized_y > 0:  # 目标在图像下方
+            # 减小前进速度，因为目标可能在无人机下方
+            velocity_x_correction = -offset.normalized_y * 0.5
+            velocity_x = max(0.5, velocity_x + velocity_x_correction)
+            
+            # 向下移动以接近目标
+            velocity_z = offset.normalized_y * 0.5  # 正值表示向下移动
+        else:  # 目标在图像上方
+            # 可能需要向上移动或增加前进速度
+            velocity_z = offset.normalized_y * 0.5  # 负值表示向上移动
+        
+        # 计算偏航角速度 - 用于快速对准目标
+        # 目标在右侧时，需要向右偏航(正值)
+        yaw_rate = offset.normalized_x * self.max_angular_velocity * 0.8
         
         # 限制速度
         velocity_x = max(-self.max_velocity, min(self.max_velocity, velocity_x))
         velocity_y = max(-self.max_velocity, min(self.max_velocity, velocity_y))
-        
-        # 计算偏航角速度(用于保持目标在视野中心)
-        yaw_rate = -offset.normalized_x * self.max_angular_velocity
+        velocity_z = max(-0.5, min(0.5, velocity_z))  # 限制垂直速度
         yaw_rate = max(-self.max_angular_velocity, min(self.max_angular_velocity, yaw_rate))
         
         return {
             'velocity_x': velocity_x,
             'velocity_y': velocity_y,
+            'velocity_z': velocity_z,
             'yaw_rate': yaw_rate,
             'status': 'tracking'
         }
