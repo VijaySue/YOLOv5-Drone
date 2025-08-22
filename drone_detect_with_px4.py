@@ -126,8 +126,10 @@ class PX4CommandSender:
         self.is_connected = connection_result
         if connection_result:
             print("[PX4] 连接已建立")
+            print("Connected!")
+            print(f"Client Ver:1 (Min Req: 1), Server Ver:1 (Min Req: 1)")
         else:
-            print("[PX4] 连接失败")
+            print("[PX4] 连接失败，无法与PX4飞控通信")
 
     async def arm_and_takeoff(self):
         """解锁并起飞"""

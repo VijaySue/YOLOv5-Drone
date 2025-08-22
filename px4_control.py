@@ -92,7 +92,7 @@ class PX4Controller:
                 self.is_connected = False
                 return False
             
-            return True
+            return self.is_connected
             
         except Exception as e:
             print(f"[PX4] 连接错误: {e}")
