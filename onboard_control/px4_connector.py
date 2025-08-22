@@ -25,7 +25,7 @@ class PX4Connector:
     def set_connection_url(self, connection_type: str, device: str = None):
         """设置连接URL"""
         if connection_type == 'serial':
-            self.connection_url = f'serial://{device}:115200'
+            self.connection_url = f'serial://{device}:9600'  # 使用9600波特率，与地面站一致
         else:
             self.connection_url = self.config.get('connection_url_udp', 'udp://172.21.134.227:14540')
     
@@ -102,6 +102,7 @@ class PX4Connector:
     
     async def _connect(self):
         """异步连接到PX4飞控"""
+        connection_stream = None
         try:
             from mavsdk import System
             
@@ -110,49 +111,77 @@ class PX4Connector:
             
             # 等待连接
             print("等待连接...")
-            connection_task = None
-            try:
-                # 创建一个任务来监听连接状态
-                connection_task = asyncio.create_task(self._monitor_connection())
-                # 等待任务完成或超时
-                await asyncio.wait_for(connection_task, timeout=10.0)
-                return
-            except asyncio.TimeoutError:
-                print("连接超时")
-                if connection_task:
-                    connection_task.cancel()
-                    try:
-                        await connection_task
-                    except asyncio.CancelledError:
-                        pass
-            except Exception as e:
-                print(f"检查连接状态时出错: {e}")
-                if connection_task:
-                    connection_task.cancel()
-                    try:
-                        await connection_task
-                    except asyncio.CancelledError:
-                        pass
             
-            self.connected = False
+            # 使用异步流方式等待连接
+            connection_stream = self.drone.core.connection_state()
+            
+            # 设置超时
+            start_time = time.time()
+            max_wait_time = 30
+            
+            async for connection_state in connection_stream:
+                if connection_state.is_connected:
+                    print("已连接!")
+                    self.connected = True
+                    
+                    # 等待飞控数据初始化
+                    print("等待飞控数据初始化...")
+                    await asyncio.sleep(5)  # 增加等待时间
+                    
+                    # 验证连接 - 尝试多种数据源
+                    health_stream = None
+                    battery_stream = None
+                    try:
+                        # 尝试获取健康状态
+                        health_stream = self.drone.telemetry.health()
+                        health = await asyncio.wait_for(health_stream.__anext__(), timeout=3.0)
+                        print(f"飞控健康状态获取成功: 陀螺仪={health.is_gyrometer_calibration_ok}")
+                        
+                        # 尝试获取电池信息
+                        try:
+                            battery_stream = self.drone.telemetry.battery()
+                            battery = await asyncio.wait_for(battery_stream.__anext__(), timeout=2.0)
+                            print(f"电池信息获取成功: {battery.voltage_v}V")
+                        except:
+                            print("电池信息获取失败")
+                        finally:
+                            if battery_stream:
+                                try:
+                                    await battery_stream.aclose()
+                                except:
+                                    pass
+                            
+                    except Exception as e:
+                        print(f"飞控数据获取失败: {e}")
+                        print("连接已建立但数据通信可能有问题")
+                    finally:
+                        if health_stream:
+                            try:
+                                await health_stream.aclose()
+                            except:
+                                pass
+                    
+                    break
+                
+                # 检查超时
+                if time.time() - start_time > max_wait_time:
+                    print("连接超时")
+                    self.connected = False
+                    break
+                    
         except ImportError:
             print("无法导入MAVSDK，请确保已正确安装")
             self.connected = False
         except Exception as e:
             print(f"连接PX4时出错: {e}")
             self.connected = False
-    
-    async def _monitor_connection(self):
-        """监控连接状态"""
-        try:
-            async for state in self.drone.core.connection_state():
-                if state.is_connected:
-                    print("已连接!")
-                    self.connected = True
-                    return
-        except Exception as e:
-            print(f"监控连接状态时出错: {e}")
-            self.connected = False
+        finally:
+            # 确保清理异步流
+            if connection_stream:
+                try:
+                    await connection_stream.aclose()
+                except:
+                    pass
     
     def is_connected(self) -> bool:
         """检查是否已连接到PX4飞控"""

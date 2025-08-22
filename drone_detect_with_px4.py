@@ -287,13 +287,17 @@ async def main():
     auto_attack_mode = True  # 自动攻击模式（检测到目标后自动接管控制）
 
     try:
-        # 检查连接状态
-        if px4_sender.is_connected:
-            print("[系统] PX4连接成功，等待目标检测...")
-            print("[系统] 飞机由QGC控制，检测到目标后将自动接管")
-        else:
-            print("[系统] 未连接到PX4，仅运行检测功能")
-            auto_attack_mode = False  # 如果未连接PX4，禁用自动攻击模式
+    # 直接输出配置文件中的攻击目标
+    from onboard_control.config import DEFAULT_CONFIG
+    print(f"🎯 系统攻击目标: {DEFAULT_CONFIG['target_classes'][0]}")
+    
+    # 检查连接状态
+    if px4_sender.is_connected:
+        print("[系统] PX4连接成功，等待目标检测...")
+        print("[系统] 飞机由QGC控制，检测到目标后将自动接管")
+    else:
+        print("[系统] 未连接到PX4，仅运行检测功能")
+        auto_attack_mode = False  # 如果未连接PX4，禁用自动攻击模式
 
         while True:
             # 从采集线程获取最新图像

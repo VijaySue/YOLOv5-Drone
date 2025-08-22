@@ -64,7 +64,7 @@ class OnboardDroneControl(Node):
         self.connect_px4()
         
         self.get_logger().info(f"系统初始化完成，等待检测结果...")
-        self.get_logger().info(f"攻击目标类型: {', '.join(self.target_classes)}")
+        self.get_logger().info(f"🎯 攻击目标类型: {self.target_classes[0]}")
         self.get_logger().info(f"飞行速度: {self.forward_speed} m/s")
 
     def connect_px4(self):
@@ -186,7 +186,18 @@ class OnboardDroneControl(Node):
                     return
                 
                 try:
-                    flight_mode = await drone.telemetry.flight_mode()
+                    # 添加连接检查
+                    if not await drone.core.connection_state():
+                        self.get_logger().error("PX4连接已断开，重新连接...")
+                        self.px4_connected = False
+                        return
+                    
+                    # 使用超时机制获取飞行模式
+                    flight_mode = await asyncio.wait_for(
+                        drone.telemetry.flight_mode().__anext__(), 
+                        timeout=1.0
+                    )
+                    
                     if flight_mode.name != "OFFBOARD":
                         await drone.offboard.set_velocity_body(
                             VelocityBodyYawspeed(0.0, 0.0, 0.0, 0.0))
@@ -196,13 +207,24 @@ class OnboardDroneControl(Node):
                     await drone.offboard.set_velocity_body(
                         VelocityBodyYawspeed(vx, vy, vz, yaw_rate))
                     
+                except asyncio.TimeoutError:
+                    self.get_logger().error("获取飞行模式超时")
                 except Exception as e:
                     self.get_logger().error(f"发送命令失败: {e}")
+                    # 标记连接断开
+                    self.px4_connected = False
             
-            loop = asyncio.new_event_loop()
-            asyncio.set_event_loop(loop)
-            loop.run_until_complete(async_send_command())
-            loop.close()
+            try:
+                loop = asyncio.new_event_loop()
+                asyncio.set_event_loop(loop)
+                loop.run_until_complete(async_send_command())
+            except Exception as e:
+                self.get_logger().error(f"异步任务执行失败: {e}")
+            finally:
+                try:
+                    loop.close()
+                except:
+                    pass
         
         command_thread = threading.Thread(target=send_command_task)
         command_thread.daemon = True

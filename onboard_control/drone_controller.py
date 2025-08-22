@@ -242,52 +242,88 @@ class DroneController(Node):
                     health_info = None
                     
                     # 获取电池信息
+                    battery_stream = None
                     try:
-                        async for battery in drone.telemetry.battery():
-                            battery_info = battery
-                            break
+                        battery_stream = drone.telemetry.battery()
+                        battery_info = await asyncio.wait_for(battery_stream.__anext__(), timeout=1.0)
                     except:
                         pass
+                    finally:
+                        if battery_stream:
+                            try:
+                                await battery_stream.aclose()
+                            except:
+                                pass
                     
                     # 获取位置信息
+                    position_stream = None
                     try:
-                        async for position in drone.telemetry.position():
-                            position_info = position
-                            break
+                        position_stream = drone.telemetry.position()
+                        position_info = await asyncio.wait_for(position_stream.__anext__(), timeout=1.0)
                     except:
                         pass
+                    finally:
+                        if position_stream:
+                            try:
+                                await position_stream.aclose()
+                            except:
+                                pass
                     
                     # 获取姿态信息
+                    attitude_stream = None
                     try:
-                        async for attitude in drone.telemetry.attitude_euler():
-                            attitude_info = attitude
-                            break
+                        attitude_stream = drone.telemetry.attitude_euler()
+                        attitude_info = await asyncio.wait_for(attitude_stream.__anext__(), timeout=1.0)
                     except:
                         pass
+                    finally:
+                        if attitude_stream:
+                            try:
+                                await attitude_stream.aclose()
+                            except:
+                                pass
                     
                     # 获取飞行模式
+                    flight_mode_stream = None
                     try:
-                        async for flight_mode in drone.telemetry.flight_mode():
-                            flight_mode_info = flight_mode
-                            break
+                        flight_mode_stream = drone.telemetry.flight_mode()
+                        flight_mode_info = await asyncio.wait_for(flight_mode_stream.__anext__(), timeout=1.0)
                     except:
                         pass
+                    finally:
+                        if flight_mode_stream:
+                            try:
+                                await flight_mode_stream.aclose()
+                            except:
+                                pass
                     
                     # 获取GPS信息
+                    gps_stream = None
                     try:
-                        async for gps_info in drone.telemetry.gps_info():
-                            gps_info_data = gps_info
-                            break
+                        gps_stream = drone.telemetry.gps_info()
+                        gps_info_data = await asyncio.wait_for(gps_stream.__anext__(), timeout=1.0)
                     except:
                         pass
+                    finally:
+                        if gps_stream:
+                            try:
+                                await gps_stream.aclose()
+                            except:
+                                pass
                     
                     # 获取健康状态
+                    health_stream = None
                     try:
-                        async for health in drone.telemetry.health():
-                            health_info = health
-                            break
+                        health_stream = drone.telemetry.health()
+                        health_info = await asyncio.wait_for(health_stream.__anext__(), timeout=1.0)
                     except:
                         pass
+                    finally:
+                        if health_stream:
+                            try:
+                                await health_stream.aclose()
+                            except:
+                                pass
                     
                     # 构建状态信息
                     status_msg = "\n----- 无人机状态 -----\n"
