@@ -233,35 +233,109 @@ class DroneController(Node):
                     return
                 
                 try:
+                    # 获取各种状态信息（使用async for处理异步生成器）
+                    battery_info = None
+                    position_info = None
+                    attitude_info = None
+                    flight_mode_info = None
+                    gps_info_data = None
+                    health_info = None
+                    
                     # 获取电池信息
-                    battery = await drone.telemetry.battery()
+                    try:
+                        async for battery in drone.telemetry.battery():
+                            battery_info = battery
+                            break
+                    except:
+                        pass
                     
                     # 获取位置信息
-                    position = await drone.telemetry.position()
+                    try:
+                        async for position in drone.telemetry.position():
+                            position_info = position
+                            break
+                    except:
+                        pass
                     
                     # 获取姿态信息
-                    attitude = await drone.telemetry.attitude_euler()
+                    try:
+                        async for attitude in drone.telemetry.attitude_euler():
+                            attitude_info = attitude
+                            break
+                    except:
+                        pass
                     
                     # 获取飞行模式
-                    flight_mode = await drone.telemetry.flight_mode()
+                    try:
+                        async for flight_mode in drone.telemetry.flight_mode():
+                            flight_mode_info = flight_mode
+                            break
+                    except:
+                        pass
                     
                     # 获取GPS信息
-                    gps_info = await drone.telemetry.gps_info()
+                    try:
+                        async for gps_info in drone.telemetry.gps_info():
+                            gps_info_data = gps_info
+                            break
+                    except:
+                        pass
                     
                     # 获取健康状态
-                    health = await drone.telemetry.health()
+                    try:
+                        async for health in drone.telemetry.health():
+                            health_info = health
+                            break
+                    except:
+                        pass
                     
-                    # 输出状态信息
-                    status_msg = (
-                        f"\n----- 无人机状态 -----\n"
-                        f"电池: {battery.remaining_percent*100:.1f}% ({battery.voltage_v:.2f}V)\n"
-                        f"位置: 纬度={position.latitude_deg:.6f}, 经度={position.longitude_deg:.6f}, 高度={position.relative_altitude_m:.2f}m\n"
-                        f"姿态: 俯仰={attitude.pitch_deg:.1f}°, 横滚={attitude.roll_deg:.1f}°, 偏航={attitude.yaw_deg:.1f}°\n"
-                        f"飞行模式: {flight_mode.name}\n"
-                        f"GPS: 卫星数={gps_info.num_satellites}, 修正类型={gps_info.fix_type}\n"
-                        f"健康状态: 陀螺仪={health.is_gyrometer_calibration_ok}, 加速度计={health.is_accelerometer_calibration_ok}, "
-                        f"磁力计={health.is_magnetometer_calibration_ok}, 气压计={health.is_local_position_ok}\n"
-                    )
+                    # 构建状态信息
+                    status_msg = "\n----- 无人机状态 -----\n"
+                    
+                    if battery_info:
+                        # 检查电池数据是否有效
+                        if battery_info.voltage_v > 0:
+                            status_msg += f"电池: {battery_info.remaining_percent*100:.1f}% ({battery_info.voltage_v:.2f}V)\n"
+                        else:
+                            status_msg += "电池: 飞控未启动或数据无效\n"
+                    else:
+                        status_msg += "电池: 数据不可用\n"
+                    
+                    if position_info:
+                        # 检查位置数据是否有效
+                        if abs(position_info.latitude_deg) > 0.001 or abs(position_info.longitude_deg) > 0.001:
+                            status_msg += f"位置: 纬度={position_info.latitude_deg:.6f}, 经度={position_info.longitude_deg:.6f}, 高度={position_info.relative_altitude_m:.2f}m\n"
+                        else:
+                            status_msg += "位置: GPS未定位或飞控未启动\n"
+                    else:
+                        status_msg += "位置: 数据不可用\n"
+                    
+                    if attitude_info:
+                        status_msg += f"姿态: 俯仰={attitude_info.pitch_deg:.1f}°, 横滚={attitude_info.roll_deg:.1f}°, 偏航={attitude_info.yaw_deg:.1f}°\n"
+                    else:
+                        status_msg += "姿态: 数据不可用\n"
+                    
+                    if flight_mode_info:
+                        status_msg += f"飞行模式: {flight_mode_info.name}\n"
+                    else:
+                        status_msg += "飞行模式: 数据不可用\n"
+                    
+                    if gps_info_data:
+                        status_msg += f"GPS: 卫星数={gps_info_data.num_satellites}, 修正类型={gps_info_data.fix_type}\n"
+                    else:
+                        status_msg += "GPS: 数据不可用\n"
+                    
+                    if health_info:
+                        status_msg += (f"健康状态: 陀螺仪={health_info.is_gyrometer_calibration_ok}, "
+                                     f"加速度计={health_info.is_accelerometer_calibration_ok}, "
+                                     f"磁力计={health_info.is_magnetometer_calibration_ok}, "
+                                     f"气压计={health_info.is_local_position_ok}\n")
+                    else:
+                        status_msg += "健康状态: 数据不可用\n"
+                    
+                    # 添加连接状态提示
+                    status_msg += "连接状态: MAVSDK已连接，但飞控可能未完全启动\n"
+                    status_msg += "建议: 检查飞控是否正常启动，或尝试重启飞控\n"
                     
                     # 添加目标检测信息
                     with self.target_lock:
