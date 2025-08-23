@@ -20,7 +20,7 @@ DEFAULT_CONFIG = {
     'control_interval': 0.1,
     
     # 攻击配置
-    'target_classes': ['person'],
+    'target_classes': ['person', 'pedestrian', 'car', 'bicycle', 'motorcycle', 'bus', 'truck', 'animal'],  # 添加更多目标类别，包括pedestrian
     'forward_speed': 10.0,
     'max_lateral_speed': 5.0,
     'max_vertical_speed': 3.0,

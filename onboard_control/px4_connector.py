@@ -326,69 +326,106 @@ class PX4Connector:
     
     async def _get_battery_info(self, drone):
         """获取电池信息"""
+        battery_stream = None
         try:
             battery_stream = drone.telemetry.battery()
             battery = await asyncio.wait_for(battery_stream.__anext__(), timeout=2.0)
-            await battery_stream.aclose()
             return battery
         except Exception as e:
             print(f"获取电池信息失败: {e}")
             return None
+        finally:
+            # 确保流被正确关闭，即使发生异常
+            if battery_stream:
+                try:
+                    await battery_stream.aclose()
+                except Exception as e:
+                    print(f"关闭电池流失败: {e}")
     
     async def _get_position(self, drone):
         """获取位置信息"""
+        position_stream = None
         try:
             position_stream = drone.telemetry.position()
             position = await asyncio.wait_for(position_stream.__anext__(), timeout=2.0)
-            await position_stream.aclose()
             return position
         except Exception as e:
             print(f"获取位置信息失败: {e}")
             return None
+        finally:
+            if position_stream:
+                try:
+                    await position_stream.aclose()
+                except Exception as e:
+                    print(f"关闭位置流失败: {e}")
     
     async def _get_attitude(self, drone):
         """获取姿态信息"""
+        attitude_stream = None
         try:
             attitude_stream = drone.telemetry.attitude_euler()
             attitude = await asyncio.wait_for(attitude_stream.__anext__(), timeout=2.0)
-            await attitude_stream.aclose()
             return attitude
         except Exception as e:
             print(f"获取姿态信息失败: {e}")
             return None
+        finally:
+            if attitude_stream:
+                try:
+                    await attitude_stream.aclose()
+                except Exception as e:
+                    print(f"关闭姿态流失败: {e}")
     
     async def _get_flight_mode(self, drone):
         """获取飞行模式"""
+        flight_mode_stream = None
         try:
             flight_mode_stream = drone.telemetry.flight_mode()
             flight_mode = await asyncio.wait_for(flight_mode_stream.__anext__(), timeout=2.0)
-            await flight_mode_stream.aclose()
             return flight_mode
         except Exception as e:
             print(f"获取飞行模式失败: {e}")
             return None
+        finally:
+            if flight_mode_stream:
+                try:
+                    await flight_mode_stream.aclose()
+                except Exception as e:
+                    print(f"关闭飞行模式流失败: {e}")
     
     async def _get_gps_info(self, drone):
         """获取GPS信息"""
+        gps_stream = None
         try:
             gps_stream = drone.telemetry.gps_info()
             gps = await asyncio.wait_for(gps_stream.__anext__(), timeout=2.0)
-            await gps_stream.aclose()
             return gps
         except Exception as e:
             print(f"获取GPS信息失败: {e}")
             return None
+        finally:
+            if gps_stream:
+                try:
+                    await gps_stream.aclose()
+                except Exception as e:
+                    print(f"关闭GPS流失败: {e}")
     
     async def _get_health(self, drone):
         """获取健康状态"""
+        health_stream = None
         try:
             health_stream = drone.telemetry.health()
             health = await asyncio.wait_for(health_stream.__anext__(), timeout=2.0)
-            await health_stream.aclose()
             return health
         except Exception as e:
             print(f"获取健康状态失败: {e}")
             return None
+        finally:
+            if health_stream:
+                try:
+                    await health_stream.aclose()
+                except Exception as e:
+                    print(f"关闭健康状态流失败: {e}")
     
     async def _continuous_data_collection(self):
         """持续数据收集"""

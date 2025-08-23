@@ -40,9 +40,12 @@ class DroneController(Node):
 
         # 目标检测相关变量
         self.detected_targets = []
+        self.all_detected_targets = []  # 存储所有检测到的目标
         self.target_lock = threading.Lock()
         self.last_detection_time = time.time()
         self.detection_timeout = TRACKING_CONFIG['target_lost_timeout']
+        self.detection_msg_count = 0  # 接收到的检测消息计数
+        self.last_detection_check = time.time()  # 上次检查检测状态的时间
 
         # 攻击配置
         self.target_classes = ATTACK_CONFIG['target_classes']
@@ -57,10 +60,15 @@ class DroneController(Node):
         if self.config.get('control_enabled', False):
             self.detection_enabled = False
 
-        # 订阅YOLO检测结果
+        # 订阅目标检测话题
+        self.detection_topic = self.config.get('detection_topic', '/hobot_dnn_detection')
+        self.get_logger().info(f"订阅目标检测话题: {self.detection_topic}")
+        self.get_logger().info(f"如果检测节点未启动，请运行: ros2 run hobot_dnn detection_node")
+        
+        # 创建订阅
         self.detection_sub = self.create_subscription(
             PerceptionTargets,
-            '/hobot_dnn_detection',
+            self.detection_topic,
             self.detection_callback,
             10
         )
@@ -70,6 +78,9 @@ class DroneController(Node):
 
         # 创建状态输出定时器 (每3秒)
         self.status_timer = self.create_timer(3.0, self.print_status)
+
+        # 创建检测状态检查定时器 (每10秒)
+        self.detection_check_timer = self.create_timer(10.0, self.check_detection_status)
 
         # 创建通道检查定时器 (10Hz)
         if self.config.get('control_enabled', False):
@@ -102,34 +113,83 @@ class DroneController(Node):
         # 简化的通道检查，避免异步操作
         # 这里可以根据需要添加其他逻辑
         pass
+    
+    def check_detection_status(self):
+        """检查目标检测状态"""
+        now = time.time()
+        elapsed = now - self.last_detection_check
+        self.last_detection_check = now
+        
+        # 检查是否收到检测消息
+        if self.detection_msg_count == 0:
+            self.get_logger().warn(f"警告: 在过去 {elapsed:.1f} 秒内未收到任何检测消息，请检查以下可能的问题:")
+            self.get_logger().warn(f"1. 检测节点是否已启动 (例如: ros2 run hobot_dnn detection_node)")
+            self.get_logger().warn(f"2. 摄像头是否已连接并正常工作")
+            self.get_logger().warn(f"3. 检测话题 '{self.detection_topic}' 是否正确")
+            self.get_logger().warn(f"4. 可以使用 'ros2 topic list' 查看可用话题")
+            self.get_logger().warn(f"5. 使用 'ros2 topic echo {self.detection_topic}' 查看话题数据")
+        else:
+            self.get_logger().info(f"在过去 {elapsed:.1f} 秒内收到了 {self.detection_msg_count} 条检测消息")
+            
+            # 重置计数器
+            self.detection_msg_count = 0
 
     def detection_callback(self, msg):
-        """处理检测结果回调"""
-        if not self.detection_enabled:
-            return
-
+        """处理检测结果回调 - 完全复制自message_receiver.py"""
+        # 增加消息计数
+        self.detection_msg_count += 1
+        self.last_detection_time = time.time()
+        
+        # 只有当检测到目标时才输出日志
+        if len(msg.targets) > 0:
+            self.get_logger().info(f"接收到检测消息，包含 {len(msg.targets)} 个目标")
+        
+        # 分开存储所有目标和可控制目标
         with self.target_lock:
-            self.detected_targets = []
-            self.last_detection_time = time.time()
-
-            if len(msg.targets) > 0:
-                for target in msg.targets:
+            self.all_detected_targets = []  # 存储所有检测到的目标
+            self.detected_targets = []      # 只存储配置中指定的可控制目标
+        
+        # 遍历所有目标
+        for i, target in enumerate(msg.targets):
+            self.get_logger().info(f"目标 {i+1}:")
+            self.get_logger().info(f"  类型: {target.type}")
+            
+            # 输出所有可用属性
+            for attr in dir(target):
+                if not attr.startswith('_') and attr != 'DESCRIPTOR' and attr != 'rois':
+                    try:
+                        value = getattr(target, attr)
+                        if not callable(value):
+                            self.get_logger().info(f"  {attr}: {value}")
+                    except:
+                        pass
+            
+            # 输出边界框信息
+            if hasattr(target, 'rois') and len(target.rois) > 0:
+                bbox = target.rois[0].rect
+                self.get_logger().info(f"  位置: x={bbox.x_offset}, y={bbox.y_offset}, w={bbox.width}, h={bbox.height}")
+                
+                # 创建目标数据
+                confidence = 1.0
+                if hasattr(target, 'score'):
+                    confidence = target.score
+                
+                target_data = [
+                    bbox.x_offset, bbox.y_offset,
+                    bbox.width, bbox.height,
+                    confidence, target.type
+                ]
+                
+                # 添加到所有目标列表
+                with self.target_lock:
+                    self.all_detected_targets.append(target_data)
+                    
+                    # 如果是配置中指定的目标类型，也添加到可控制目标列表
                     if target.type in self.target_classes:
-                        if hasattr(target, 'rois') and len(target.rois) > 0:
-                            bbox = target.rois[0].rect
-                            confidence = 1.0
-                            if hasattr(target, 'score'):
-                                confidence = target.score
-
-                            self.detected_targets.append([
-                                bbox.x_offset, bbox.y_offset,
-                                bbox.width, bbox.height,
-                                confidence, target.type
-                            ])
-
-                if self.detected_targets:
-                    target_types = [t[5] for t in self.detected_targets]
-                    self.get_logger().info(f"检测到 {len(self.detected_targets)} 个目标: {', '.join(target_types)}")
+                        self.detected_targets.append(target_data)
+                        self.get_logger().info(f"  状态: 可控制目标")
+                    else:
+                        self.get_logger().info(f"  状态: 非控制目标")
 
     def select_target(self, targets):
         """根据选择策略选择最佳目标"""
@@ -212,13 +272,27 @@ class DroneController(Node):
                 
                 if status_data:
                     status_msg += f"电池: {status_data.get('battery', '数据不可用')}\n"
-                    status_msg += f"位置: {status_data.get('position', '数据不可用')}\n"
+                    
+                    # 检查GPS状态，如果没有定位则显示警告
+                    gps_info = status_data.get('gps', '')
+                    if 'NO_FIX' in gps_info or '卫星数:0' in gps_info:
+                        position_info = status_data.get('position', '数据不可用')
+                        status_msg += f"位置: {position_info} [警告: GPS未定位，坐标不可靠]\n"
+                    else:
+                        status_msg += f"位置: {status_data.get('position', '数据不可用')}\n"
+                    
                     status_msg += f"姿态: {status_data.get('attitude', '数据不可用')}\n"
                     status_msg += f"飞行模式: {status_data.get('flight_mode', '数据不可用')}\n"
                     status_msg += f"GPS: {status_data.get('gps', '数据不可用')}\n"
                     status_msg += f"健康状态: {status_data.get('health', '数据不可用')}\n"
-                    status_msg += "连接状态: MAVSDK已连接，飞控正常通信\n"
-                    status_msg += "建议: 系统运行正常\n"
+                    
+                    # 根据GPS状态给出建议
+                    if 'NO_FIX' in gps_info or '卫星数:0' in gps_info:
+                        status_msg += "连接状态: MAVSDK已连接，飞控正常通信\n"
+                        status_msg += "建议: GPS未定位，请检查GPS天线或移至开阔区域\n"
+                    else:
+                        status_msg += "连接状态: MAVSDK已连接，飞控正常通信\n"
+                        status_msg += "建议: 系统运行正常\n"
                 else:
                     status_msg += "电池: 连接正常，等待数据...\n"
                     status_msg += "位置: 连接正常，等待数据...\n"
@@ -240,10 +314,19 @@ class DroneController(Node):
 
             # 目标检测状态
             with self.target_lock:
-                if self.detected_targets:
-                    target_count = len(self.detected_targets)
-                    target_types = list(set([t[5] for t in self.detected_targets]))
-                    status_msg += f"目标检测: 检测到 {target_count} 个目标 ({', '.join(target_types)})\n"
+                # 显示所有检测到的目标
+                if self.all_detected_targets:
+                    all_target_count = len(self.all_detected_targets)
+                    all_target_types = list(set([t[5] for t in self.all_detected_targets]))
+                    status_msg += f"目标检测: 检测到 {all_target_count} 个目标 ({', '.join(all_target_types)})\n"
+                    
+                    # 显示可控制的目标
+                    if self.detected_targets:
+                        control_target_count = len(self.detected_targets)
+                        control_target_types = list(set([t[5] for t in self.detected_targets]))
+                        status_msg += f"可控制目标: {control_target_count} 个 ({', '.join(control_target_types)})\n"
+                    else:
+                        status_msg += "可控制目标: 0 个 (无匹配的目标类型)\n"
                 else:
                     status_msg += "目标检测: 未检测到目标\n"
 
