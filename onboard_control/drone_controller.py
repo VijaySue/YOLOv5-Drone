@@ -149,109 +149,181 @@ class DroneController(Node):
             self.all_detected_targets = []  # 存储所有检测到的目标
             self.detected_targets = []      # 只存储配置中指定的可控制目标
         
-        # 遍历所有目标
-        for i, target in enumerate(msg.targets):
-            self.get_logger().info(f"目标 {i+1}:")
-            self.get_logger().info(f"  类型: {target.type}")
-            
-            # 输出所有可用属性
-            for attr in dir(target):
-                if not attr.startswith('_') and attr != 'DESCRIPTOR' and attr != 'rois':
-                    try:
-                        value = getattr(target, attr)
-                        if not callable(value):
-                            self.get_logger().info(f"  {attr}: {value}")
-                    except:
-                        pass
-            
-            # 输出边界框信息
-            if hasattr(target, 'rois') and len(target.rois) > 0:
-                bbox = target.rois[0].rect
-                self.get_logger().info(f"  位置: x={bbox.x_offset}, y={bbox.y_offset}, w={bbox.width}, h={bbox.height}")
-                
-                # 创建目标数据
-                confidence = 1.0
-                if hasattr(target, 'score'):
-                    confidence = target.score
-                
-                target_data = [
-                    bbox.x_offset, bbox.y_offset,
-                    bbox.width, bbox.height,
-                    confidence, target.type
-                ]
-                
-                # 添加到所有目标列表
-                with self.target_lock:
-                    self.all_detected_targets.append(target_data)
-                    
-                    # 如果是配置中指定的目标类型，也添加到可控制目标列表
-                    if target.type in self.target_classes:
-                        self.detected_targets.append(target_data)
-                        self.get_logger().info(f"  状态: 可控制目标")
-                    else:
-                        self.get_logger().info(f"  状态: 非控制目标")
+        # 处理所有检测到的目标
+        self.process_detected_targets(msg.targets)
+        
+        # 选择最佳目标并立即发送控制指令
+        self.process_and_control_best_target()
 
     def select_target(self, targets):
         """根据选择策略选择最佳目标"""
         if not targets:
             return None
 
-        if self.target_selection == 'nearest' or self.target_selection == 'largest':
+        if self.target_selection == 'largest':
+            # 选择面积最大的目标
             return max(targets, key=lambda x: x[2] * x[3])
-        elif self.target_selection == 'center':
+        elif self.target_selection == 'nearest':
+            # 选择距离图像中心最近的目标（模拟最近距离）
             center_x = TRACKING_CONFIG['image_width'] / 2
             center_y = TRACKING_CONFIG['image_height'] / 2
             return min(targets, key=lambda x: ((x[0] + x[2] / 2) - center_x) ** 2 + ((x[1] + x[3] / 2) - center_y) ** 2)
-        else:
+        elif self.target_selection == 'center':
+            # 选择距离图像中心最近的目标
+            center_x = TRACKING_CONFIG['image_width'] / 2
+            center_y = TRACKING_CONFIG['image_height'] / 2
+            return min(targets, key=lambda x: ((x[0] + x[2] / 2) - center_x) ** 2 + ((x[1] + x[3] / 2) - center_y) ** 2)
+        else:  # confidence
+            # 选择置信度最高的目标
             return max(targets, key=lambda x: x[4])
 
     def control_loop(self):
-        """主控制循环"""
+        """主控制循环 - 现在只用于连接检查和超时处理"""
         if not self.px4_connector.is_connected():
             if not self.px4_connected:
                 self.connect_px4()
             return
 
-        # 检查是否超时
+        # 检查是否超时，如果超时则发送停止指令
         if time.time() - self.last_detection_time > self.detection_timeout:
             with self.target_lock:
                 if self.detected_targets:
                     self.detected_targets = []
                     self.get_logger().info("目标跟踪超时，停止控制")
-                if self.px4_connected:
-                    self.send_velocity_command(0, 0, 0, 0)
-            return
+                    self.send_stop_command()
 
-        # 处理检测到的目标
+    def parse_target_data(self, target):
+        """解析单个目标数据
+        
+        Args:
+            target: ROS消息中的目标对象
+            
+        Returns:
+            list or None: [x, y, w, h, conf, target_type] 或 None（如果解析失败）
+        """
+        if not hasattr(target, 'rois') or len(target.rois) == 0:
+            return None
+            
+        bbox = target.rois[0].rect
+        confidence = getattr(target, 'score', 1.0)
+        
+        return [
+            bbox.x_offset, bbox.y_offset,
+            bbox.width, bbox.height,
+            confidence, target.type
+        ]
+    
+    def is_controllable_target(self, target_type):
+        """判断目标类型是否可控制
+        
+        Args:
+            target_type: 目标类型字符串
+            
+        Returns:
+            bool: 是否为可控制目标
+        """
+        return target_type in self.target_classes
+    
+    def log_target_info(self, index, target_data):
+        """输出目标信息日志
+        
+        Args:
+            index: 目标索引
+            target_data: 目标数据 [x, y, w, h, conf, target_type]
+        """
+        x, y, w, h, conf, target_type = target_data
+        self.get_logger().info(f"目标 {index+1}: {target_type} | 位置: x={x}, y={y}, w={w}, h={h}")
+    
+    def process_detected_targets(self, targets):
+        """处理检测到的所有目标
+        
+        Args:
+            targets: ROS消息中的目标列表
+        """
+        with self.target_lock:
+            self.all_detected_targets = []
+            self.detected_targets = []
+        
+        for i, target in enumerate(targets):
+            target_data = self.parse_target_data(target)
+            if target_data is None:
+                continue
+                
+            # 添加到所有目标列表
+            with self.target_lock:
+                self.all_detected_targets.append(target_data)
+                
+                # 检查是否为可控制目标
+                if self.is_controllable_target(target_data[5]):
+                    self.detected_targets.append(target_data)
+                    self.log_target_info(i, target_data)
+    
+    def process_and_control_best_target(self):
+        """处理并控制最佳目标"""
         with self.target_lock:
             if not self.detected_targets:
-                if self.px4_connected:
-                    self.send_velocity_command(0, 0, 0, 0)
                 return
-
+                
             best_target = self.select_target(self.detected_targets)
-            if not best_target:
-                return
-
-            x, y, w, h, conf, target_type = best_target
-
-            target_center_x = x + w / 2
-            target_center_y = y + h / 2
-
-            vx, vy, vz, yaw_rate = self.tracker.calculate_control_command(
-                target_center_x, target_center_y, w, h
-            )
-
-            vx = self.forward_speed
-            vy = max(min(vy, self.max_lateral_speed), -self.max_lateral_speed)
-            vz = max(min(vz, self.max_vertical_speed), -self.max_vertical_speed)
-            yaw_rate = max(min(yaw_rate, self.max_yaw_rate), -self.max_yaw_rate)
-
-            if self.px4_connected:
-                self.send_velocity_command(vx, vy, vz, yaw_rate)
-                self.get_logger().info(
-                    f"攻击目标: {target_type} | 控制命令: vx={vx:.2f}, vy={vy:.2f}, vz={vz:.2f}, yaw_rate={yaw_rate:.2f}")
-
+            if best_target:
+                target_type = best_target[5]
+                self.get_logger().info(f"选择目标: {target_type}")
+                self.send_control_command_for_target(best_target)
+    
+    def calculate_control_command(self, target_data):
+        """计算目标的控制指令
+        
+        Args:
+            target_data: 目标数据 [x, y, w, h, conf, target_type]
+            
+        Returns:
+            tuple: (vx, vy, vz, yaw_rate) 控制指令
+        """
+        x, y, w, h, conf, target_type = target_data
+        
+        # 计算目标中心点
+        target_center_x = x + w / 2
+        target_center_y = y + h / 2
+        
+        # 使用跟踪器计算基础控制指令
+        vx, vy, vz, yaw_rate = self.tracker.calculate_control_command(
+            target_center_x, target_center_y, w, h
+        )
+        
+        # 应用速度限制
+        vx = self.forward_speed
+        vy = max(min(vy, self.max_lateral_speed), -self.max_lateral_speed)
+        vz = max(min(vz, self.max_vertical_speed), -self.max_vertical_speed)
+        yaw_rate = max(min(yaw_rate, self.max_yaw_rate), -self.max_yaw_rate)
+        
+        return vx, vy, vz, yaw_rate
+    
+    def send_control_command_for_target(self, target_data):
+        """为指定目标发送控制指令
+        
+        Args:
+            target_data: 目标数据 [x, y, w, h, conf, target_type]
+        """
+        if not self.px4_connected:
+            self.get_logger().warn("PX4未连接，无法发送控制指令")
+            return
+            
+        # 计算控制指令
+        vx, vy, vz, yaw_rate = self.calculate_control_command(target_data)
+        
+        # 发送控制指令
+        self.send_velocity_command(vx, vy, vz, yaw_rate)
+        
+        # 输出日志
+        target_type = target_data[5]
+        self.get_logger().info(f"控制指令: vx={vx:.2f}, vy={vy:.2f}, vz={vz:.2f}, yaw_rate={yaw_rate:.2f}")
+    
+    def send_stop_command(self):
+        """发送停止指令"""
+        if self.px4_connected:
+            self.send_velocity_command(0, 0, 0, 0)
+            self.get_logger().info("发送停止指令")
+    
     def send_velocity_command(self, vx, vy, vz, yaw_rate):
         """发送速度控制命令到PX4 - 简化版本"""
         # 这里可以添加简化的命令发送逻辑
