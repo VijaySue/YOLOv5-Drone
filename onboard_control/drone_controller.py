@@ -15,34 +15,35 @@ from config import PX4_CONFIG, TRACKING_CONFIG, ATTACK_CONFIG, SYSTEM_CONFIG
 log_level = logging.DEBUG if SYSTEM_CONFIG['debug'] else logging.INFO
 logging.basicConfig(level=log_level, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
 
+
 class DroneController(Node):
     """无人机控制器类"""
-    
+
     def __init__(self, config=None, px4_connector=None):
         """初始化无人机控制器"""
         super().__init__('drone_controller')
-        
+
         self.get_logger().info("🚀 启动无人机控制器")
-        
+
         # 配置
         self.config = config if config else PX4_CONFIG
-        
+
         # 使用传入的PX4连接器或创建新的
         self.px4_connector = px4_connector if px4_connector else PX4Connector(config=self.config)
         self.px4_connected = False
-        
+
         self.tracker = TargetTracker(
             image_width=TRACKING_CONFIG['image_width'],
             image_height=TRACKING_CONFIG['image_height'],
             fov_degrees=TRACKING_CONFIG['camera_fov_degrees']
         )
-        
+
         # 目标检测相关变量
         self.detected_targets = []
         self.target_lock = threading.Lock()
         self.last_detection_time = time.time()
         self.detection_timeout = TRACKING_CONFIG['target_lost_timeout']
-        
+
         # 攻击配置
         self.target_classes = ATTACK_CONFIG['target_classes']
         self.forward_speed = ATTACK_CONFIG['forward_speed']
@@ -50,12 +51,12 @@ class DroneController(Node):
         self.max_vertical_speed = ATTACK_CONFIG['max_vertical_speed']
         self.max_yaw_rate = ATTACK_CONFIG['max_yaw_rate']
         self.target_selection = ATTACK_CONFIG['target_selection']
-        
+
         # 通道控制
         self.detection_enabled = True
         if self.config.get('control_enabled', False):
             self.detection_enabled = False
-        
+
         # 订阅YOLO检测结果
         self.detection_sub = self.create_subscription(
             PerceptionTargets,
@@ -63,20 +64,20 @@ class DroneController(Node):
             self.detection_callback,
             10
         )
-        
+
         # 创建控制循环定时器 (50Hz)
         self.control_timer = self.create_timer(0.02, self.control_loop)
-        
+
         # 创建状态输出定时器 (每3秒)
         self.status_timer = self.create_timer(3.0, self.print_status)
-        
+
         # 创建通道检查定时器 (10Hz)
         if self.config.get('control_enabled', False):
             self.channel_timer = self.create_timer(0.1, self.get_channel_status)
-        
+
         # 尝试连接PX4
         self.connect_px4()
-        
+
         self.get_logger().info("无人机控制器初始化完成")
 
     def connect_px4(self):
@@ -97,7 +98,7 @@ class DroneController(Node):
         """获取通道状态 - 简化版本，避免异步问题"""
         if not self.px4_connector.is_connected():
             return
-        
+
         # 简化的通道检查，避免异步操作
         # 这里可以根据需要添加其他逻辑
         pass
@@ -106,11 +107,11 @@ class DroneController(Node):
         """处理检测结果回调"""
         if not self.detection_enabled:
             return
-            
+
         with self.target_lock:
             self.detected_targets = []
             self.last_detection_time = time.time()
-            
+
             if len(msg.targets) > 0:
                 for target in msg.targets:
                     if target.type in self.target_classes:
@@ -119,13 +120,13 @@ class DroneController(Node):
                             confidence = 1.0
                             if hasattr(target, 'score'):
                                 confidence = target.score
-                            
+
                             self.detected_targets.append([
-                                bbox.x_offset, bbox.y_offset, 
-                                bbox.width, bbox.height, 
+                                bbox.x_offset, bbox.y_offset,
+                                bbox.width, bbox.height,
                                 confidence, target.type
                             ])
-                
+
                 if self.detected_targets:
                     target_types = [t[5] for t in self.detected_targets]
                     self.get_logger().info(f"检测到 {len(self.detected_targets)} 个目标: {', '.join(target_types)}")
@@ -134,13 +135,13 @@ class DroneController(Node):
         """根据选择策略选择最佳目标"""
         if not targets:
             return None
-            
+
         if self.target_selection == 'nearest' or self.target_selection == 'largest':
             return max(targets, key=lambda x: x[2] * x[3])
         elif self.target_selection == 'center':
             center_x = TRACKING_CONFIG['image_width'] / 2
             center_y = TRACKING_CONFIG['image_height'] / 2
-            return min(targets, key=lambda x: ((x[0] + x[2]/2) - center_x)**2 + ((x[1] + x[3]/2) - center_y)**2)
+            return min(targets, key=lambda x: ((x[0] + x[2] / 2) - center_x) ** 2 + ((x[1] + x[3] / 2) - center_y) ** 2)
         else:
             return max(targets, key=lambda x: x[4])
 
@@ -150,7 +151,7 @@ class DroneController(Node):
             if not self.px4_connected:
                 self.connect_px4()
             return
-        
+
         # 检查是否超时
         if time.time() - self.last_detection_time > self.detection_timeout:
             with self.target_lock:
@@ -160,59 +161,73 @@ class DroneController(Node):
                 if self.px4_connected:
                     self.send_velocity_command(0, 0, 0, 0)
             return
-        
+
         # 处理检测到的目标
         with self.target_lock:
             if not self.detected_targets:
                 if self.px4_connected:
                     self.send_velocity_command(0, 0, 0, 0)
                 return
-            
+
             best_target = self.select_target(self.detected_targets)
             if not best_target:
                 return
-                
+
             x, y, w, h, conf, target_type = best_target
-            
+
             target_center_x = x + w / 2
             target_center_y = y + h / 2
-            
+
             vx, vy, vz, yaw_rate = self.tracker.calculate_control_command(
                 target_center_x, target_center_y, w, h
             )
-            
+
             vx = self.forward_speed
             vy = max(min(vy, self.max_lateral_speed), -self.max_lateral_speed)
             vz = max(min(vz, self.max_vertical_speed), -self.max_vertical_speed)
             yaw_rate = max(min(yaw_rate, self.max_yaw_rate), -self.max_yaw_rate)
-            
+
             if self.px4_connected:
                 self.send_velocity_command(vx, vy, vz, yaw_rate)
-                self.get_logger().info(f"攻击目标: {target_type} | 控制命令: vx={vx:.2f}, vy={vy:.2f}, vz={vz:.2f}, yaw_rate={yaw_rate:.2f}")
+                self.get_logger().info(
+                    f"攻击目标: {target_type} | 控制命令: vx={vx:.2f}, vy={vy:.2f}, vz={vz:.2f}, yaw_rate={yaw_rate:.2f}")
 
     def send_velocity_command(self, vx, vy, vz, yaw_rate):
         """发送速度控制命令到PX4 - 简化版本"""
         # 这里可以添加简化的命令发送逻辑
         # 避免复杂的异步操作
         pass
-    
+
     def print_status(self):
-        """定期输出无人机状态信息 - 简化版本"""
+        """定期输出无人机状态信息"""
         try:
             self.get_logger().info("DEBUG: 开始获取飞控状态数据...")
-            
+
             # 构建状态信息
             status_msg = "\n----- 无人机状态 -----\n"
-            
+
             if self.px4_connector.is_connected():
-                status_msg += "电池: 连接正常，数据获取中...\n"
-                status_msg += "位置: 连接正常，数据获取中...\n"
-                status_msg += "姿态: 连接正常，数据获取中...\n"
-                status_msg += "飞行模式: 连接正常，数据获取中...\n"
-                status_msg += "GPS: 连接正常，数据获取中...\n"
-                status_msg += "健康状态: 连接正常，数据获取中...\n"
-                status_msg += "连接状态: MAVSDK已连接，飞控正常通信\n"
-                status_msg += "建议: 系统运行正常\n"
+                # 获取实际的飞控数据
+                status_data = self.px4_connector.get_status_data()
+                
+                if status_data:
+                    status_msg += f"电池: {status_data.get('battery', '数据不可用')}\n"
+                    status_msg += f"位置: {status_data.get('position', '数据不可用')}\n"
+                    status_msg += f"姿态: {status_data.get('attitude', '数据不可用')}\n"
+                    status_msg += f"飞行模式: {status_data.get('flight_mode', '数据不可用')}\n"
+                    status_msg += f"GPS: {status_data.get('gps', '数据不可用')}\n"
+                    status_msg += f"健康状态: {status_data.get('health', '数据不可用')}\n"
+                    status_msg += "连接状态: MAVSDK已连接，飞控正常通信\n"
+                    status_msg += "建议: 系统运行正常\n"
+                else:
+                    status_msg += "电池: 连接正常，等待数据...\n"
+                    status_msg += "位置: 连接正常，等待数据...\n"
+                    status_msg += "姿态: 连接正常，等待数据...\n"
+                    status_msg += "飞行模式: 连接正常，等待数据...\n"
+                    status_msg += "GPS: 连接正常，等待数据...\n"
+                    status_msg += "健康状态: 连接正常，等待数据...\n"
+                    status_msg += "连接状态: MAVSDK已连接，等待飞控数据\n"
+                    status_msg += "建议: 检查飞控数据流\n"
             else:
                 status_msg += "电池: 数据不可用\n"
                 status_msg += "位置: 数据不可用\n"
@@ -222,7 +237,7 @@ class DroneController(Node):
                 status_msg += "健康状态: 数据不可用\n"
                 status_msg += "连接状态: MAVSDK连接断开\n"
                 status_msg += "建议: 检查飞控连接\n"
-            
+
             # 目标检测状态
             with self.target_lock:
                 if self.detected_targets:
@@ -231,15 +246,15 @@ class DroneController(Node):
                     status_msg += f"目标检测: 检测到 {target_count} 个目标 ({', '.join(target_types)})\n"
                 else:
                     status_msg += "目标检测: 未检测到目标\n"
-            
+
             status_msg += "-----------------------"
             self.get_logger().info(status_msg)
-            
+
         except Exception as e:
             self.get_logger().error(f"DEBUG: 获取状态信息异常: {e}")
             import traceback
             self.get_logger().error(f"DEBUG: 异常堆栈: {traceback.format_exc()}")
-    
+
     def shutdown(self):
         """关闭系统"""
         self.get_logger().info("正在关闭系统...")
@@ -248,11 +263,12 @@ class DroneController(Node):
             self.px4_connector.stop_mavsdk_server()
         self.get_logger().info("系统已关闭")
 
+
 def main():
     """主函数"""
     rclpy.init()
     controller = DroneController()
-    
+
     try:
         rclpy.spin(controller)
     except KeyboardInterrupt:
@@ -261,6 +277,7 @@ def main():
         controller.shutdown()
         controller.destroy_node()
         rclpy.shutdown()
+
 
 if __name__ == '__main__':
     main()
