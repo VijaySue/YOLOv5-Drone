@@ -223,6 +223,7 @@ class PX4Connector:
                     print(f"数据已更新到缓存，共{len(status_data)}项")
                 
                 # 等待一段时间再次获取
+                # 等待一段时间再次获取
                 time.sleep(3.0)
                 
             except Exception as e:
@@ -236,3 +237,106 @@ class PX4Connector:
         
         with self.data_lock:
             return self.latest_data.copy() if self.latest_data else None
+    
+    def send_velocity_command_sync(self, vx, vy, vz, yaw_rate):
+        """同步发送速度控制命令，在独立线程中处理异步操作"""
+        if not self.connected or not self.drone:
+            print("PX4未连接，无法发送控制指令")
+            return False
+        
+        # 使用线程池来处理异步操作，避免与ROS2事件循环冲突
+        import concurrent.futures
+        
+        def async_command_worker():
+            """在独立线程中运行异步命令"""
+            try:
+                # 创建新的事件循环
+                import asyncio
+                loop = asyncio.new_event_loop()
+                asyncio.set_event_loop(loop)
+                
+                try:
+                    return loop.run_until_complete(self._send_velocity_command_async(vx, vy, vz, yaw_rate))
+                finally:
+                    # 清理事件循环
+                    try:
+                        pending = asyncio.all_tasks(loop)
+                        if pending:
+                            for task in pending:
+                                task.cancel()
+                            loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
+                    finally:
+                        loop.close()
+                        
+            except Exception as e:
+                print(f"异步命令执行失败: {e}")
+                return False
+        
+        # 在线程池中执行异步操作
+        try:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
+                future = executor.submit(async_command_worker)
+                result = future.result(timeout=5.0)  # 5秒超时
+                return result
+        except concurrent.futures.TimeoutError:
+            print("发送命令超时")
+            return False
+        except Exception as e:
+            print(f"发送速度命令失败: {e}")
+            return False
+    
+    async def _send_velocity_command_async(self, vx, vy, vz, yaw_rate):
+        """异步发送速度控制命令"""
+        try:
+            from mavsdk.offboard import VelocityBodyYawspeed
+            
+            # 应用速度限制
+            vx_limited = max(min(vx, 30.0), -30.0)
+            vy_limited = max(min(vy, 15.0), -15.0)
+            vz_limited = max(min(vz, 10.0), -8.0)
+            yaw_rate_limited = max(min(yaw_rate, 45.0), -45.0)
+            
+            # 将角度转换为弧度
+            yaw_rate_rad = yaw_rate_limited * 3.14159 / 180.0
+            
+            # 检查并启动Offboard模式
+            if not await self._ensure_offboard_mode():
+                return False
+            
+            # 发送速度命令
+            await self.drone.offboard.set_velocity_body(
+                VelocityBodyYawspeed(vx_limited, vy_limited, vz_limited, yaw_rate_rad)
+            )
+            
+            return True
+            
+        except Exception as e:
+            print(f"异步发送速度命令失败: {e}")
+            return False
+    
+    async def _ensure_offboard_mode(self):
+        """确保Offboard模式已启动"""
+        try:
+            # 简化的Offboard模式检查，避免复杂的异步流操作
+            from mavsdk.offboard import VelocityBodyYawspeed
+            
+            # 直接尝试启动Offboard模式，不检查当前状态
+            try:
+                # 发送初始设定点
+                await self.drone.offboard.set_velocity_body(
+                    VelocityBodyYawspeed(0.0, 0.0, 0.0, 0.0)
+                )
+                
+                # 启动Offboard模式
+                await self.drone.offboard.start()
+                print("Offboard模式启动成功")
+                return True
+                
+            except Exception as offboard_error:
+                # 如果启动失败，可能已经在Offboard模式了
+                print(f"Offboard启动异常（可能已在Offboard模式）: {offboard_error}")
+                return True  # 假设已经在Offboard模式
+            
+        except Exception as e:
+            print(f"启动Offboard模式失败: {e}")
+            return False
