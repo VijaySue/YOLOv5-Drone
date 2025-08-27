@@ -1,7 +1,6 @@
 """无人机目标检测与PX4控制系统启动脚本"""
 
 import rclpy
-import platform
 from config import load_config
 from px4_connector import PX4Connector
 from drone_controller import DroneController
@@ -11,8 +10,8 @@ def main():
     config = load_config()
     px4 = PX4Connector(config)
     
-    # 设置连接URL
-    device = 'COM3' if platform.system() == "Windows" else '/dev/ttyACM0'
+    # 设置串口连接URL (仅支持Linux)
+    device = '/dev/ttyACM0'
     px4.set_connection_url('serial', device)
     px4.start_mavsdk_server()
     

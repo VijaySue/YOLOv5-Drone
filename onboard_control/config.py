@@ -5,12 +5,10 @@ import json
 
 # 默认配置
 DEFAULT_CONFIG = {
-    # PX4连接
+    # PX4连接 (仅支持Linux串口)
     'mavsdk_server_address': 'localhost',
     'mavsdk_server_port': 50051,
     'connection_url_serial_linux': 'serial:///dev/ttyACM0:115200',
-    'connection_url_serial_windows': 'serial://COM3:115200',
-    'connection_url_udp': 'udp://172.21.134.227:14540',
     
     # 目标跟踪
     'image_width': 640,

@@ -2,7 +2,6 @@
 
 import os
 import time
-import platform
 import subprocess
 import threading
 import signal
@@ -17,7 +16,7 @@ class PX4Connector:
         self.config = config
         self.mavsdk_server_address = config.get('mavsdk_server_address', 'localhost')
         self.mavsdk_server_port = config.get('mavsdk_server_port', 50051)
-        self.connection_url = config.get('connection_url_udp', 'udp://172.21.134.227:14540')
+        self.connection_url = config.get('connection_url_serial_linux', 'serial:///dev/ttyACM0:115200')
         self.mavsdk_server_process = None
         self.drone = None
         self.connected = False
@@ -29,9 +28,7 @@ class PX4Connector:
     def set_connection_url(self, connection_type: str, device: str = None):
         """设置连接URL"""
         if connection_type == 'serial':
-            self.connection_url = f'serial://{device}:9600'  # 使用9600波特率，与地面站一致
-        else:
-            self.connection_url = self.config.get('connection_url_udp', 'udp://172.21.134.227:14540')
+            self.connection_url = f'serial://{device}:115200'  # 使用115200波特率
     
     def start_mavsdk_server(self) -> bool:
         """启动MAVSDK服务器"""
@@ -41,21 +38,15 @@ class PX4Connector:
         try:
             current_dir = os.path.dirname(os.path.abspath(__file__))
             
-            # 根据操作系统选择MAVSDK服务器可执行文件
-            if platform.system() == "Windows":
-                mavsdk_server_path = os.path.join(current_dir, "mavsdk_server_win_x64.exe")
+            # 使用Linux系统的MAVSDK服务器
+            mavsdk_server_path = "/usr/local/lib/python3.8/dist-packages/mavsdk/bin/mavsdk_server"
+            if not os.path.exists(mavsdk_server_path):
+                # 尝试查找其他可能的路径
+                mavsdk_server_path = os.path.join(current_dir, "mavsdk_server_linux_x64")
                 if not os.path.exists(mavsdk_server_path):
-                    mavsdk_server_path = "mavsdk_server_win_x64.exe"
-            else:
-                # 使用系统安装的MAVSDK服务器
-                mavsdk_server_path = "/usr/local/lib/python3.8/dist-packages/mavsdk/bin/mavsdk_server"
-                if not os.path.exists(mavsdk_server_path):
-                    # 尝试查找其他可能的路径
-                    mavsdk_server_path = os.path.join(current_dir, "mavsdk_server_linux_x64")
-                    if not os.path.exists(mavsdk_server_path):
-                        mavsdk_server_path = "./mavsdk_server_linux_x64"
-                        if os.path.exists(mavsdk_server_path) and not os.access(mavsdk_server_path, os.X_OK):
-                            os.chmod(mavsdk_server_path, 0o755)
+                    mavsdk_server_path = "./mavsdk_server_linux_x64"
+                    if os.path.exists(mavsdk_server_path) and not os.access(mavsdk_server_path, os.X_OK):
+                        os.chmod(mavsdk_server_path, 0o755)
             
             cmd = [mavsdk_server_path, "-p", str(self.mavsdk_server_port), self.connection_url]
             self.mavsdk_server_process = subprocess.Popen(
@@ -76,17 +67,14 @@ class PX4Connector:
             self.data_loop.call_soon_threadsafe(self.data_loop.stop)
         
         if self.mavsdk_server_process is not None:
-            if platform.system() == "Windows":
-                subprocess.run(["taskkill", "/F", "/T", "/PID", str(self.mavsdk_server_process.pid)])
-            else:
+            try:
+                os.kill(self.mavsdk_server_process.pid, signal.SIGTERM)
+                self.mavsdk_server_process.wait(timeout=3)
+            except:
                 try:
-                    os.kill(self.mavsdk_server_process.pid, signal.SIGTERM)
-                    self.mavsdk_server_process.wait(timeout=3)
+                    os.kill(self.mavsdk_server_process.pid, signal.SIGKILL)
                 except:
-                    try:
-                        os.kill(self.mavsdk_server_process.pid, signal.SIGKILL)
-                    except:
-                        pass
+                    pass
             self.mavsdk_server_process = None
     
     def connect_px4(self) -> bool:
