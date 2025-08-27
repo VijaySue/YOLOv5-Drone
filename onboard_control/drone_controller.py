@@ -57,7 +57,6 @@ class DroneController(Node):
 
         # Offboard模式相关
         self.is_offboard = False
-        self.is_armed = False
 
         # 通道控制
         self.detection_enabled = True
@@ -340,73 +339,29 @@ class DroneController(Node):
         def send_command_task():
             import asyncio
             
-            async def async_send_command():
-                try:
-                    drone = self.px4_connector.get_drone()
-                    if not drone:
-                        self.get_logger().error("无人机对象为空，无法发送命令")
-                        return False
-                    
-                    # 应用速度限制
-                    vx_limited = max(min(vx, 30.0), -30.0)
-                    vy_limited = max(min(vy, 15.0), -15.0)
-                    vz_limited = max(min(vz, 10.0), -8.0)
-                    yaw_rate_limited = max(min(yaw_rate, 45.0), -45.0)
-                    
-                    # 将角度转换为弧度
-                    yaw_rate_rad = yaw_rate_limited * 3.14159 / 180.0
-                    
-                    # 检查飞行模式
-                    try:
-                        flight_mode = await asyncio.wait_for(
-                            drone.telemetry.flight_mode().__anext__(), 
-                            timeout=1.0
-                        )
-                        
-                        # 如果不是Offboard模式，先启动Offboard
-                        if flight_mode.name != "OFFBOARD":
-                            from mavsdk.offboard import VelocityBodyYawspeed
-                            
-                            # 发送初始设定点
-                            await drone.offboard.set_velocity_body(
-                                VelocityBodyYawspeed(0.0, 0.0, 0.0, 0.0))
-                            
-                            # 启动Offboard模式
-                            await drone.offboard.start()
-                            self.get_logger().info("✅ 已启动Offboard模式")
-                        
-                        # 发送速度命令
-                        from mavsdk.offboard import VelocityBodyYawspeed
-                        await drone.offboard.set_velocity_body(
-                            VelocityBodyYawspeed(vx_limited, vy_limited, vz_limited, yaw_rate_rad))
-                        
-                        self.get_logger().info(f"✅ 速度命令已发送到飞控: vx={vx_limited:.2f}, vy={vy_limited:.2f}, vz={vz_limited:.2f}, yaw_rate={yaw_rate_limited:.2f}°/s")
-                        return True
-                        
-                    except asyncio.TimeoutError:
-                        self.get_logger().error("获取飞行模式超时")
-                        return False
-                    except Exception as e:
-                        self.get_logger().error(f"发送命令失败: {e}")
-                        return False
-                        
-                except Exception as e:
-                    self.get_logger().error(f"异步命令执行失败: {e}")
-                    return False
-            
             try:
-                loop = asyncio.new_event_loop()
-                asyncio.set_event_loop(loop)
-                result = loop.run_until_complete(async_send_command())
-                return result
+                # 检查是否已有运行中的事件循环
+                try:
+                    loop = asyncio.get_running_loop()
+                    # 如果已有循环，使用 create_task
+                    task = loop.create_task(self.send_command(vx, vy, vz, yaw_rate))
+                    return True
+                except RuntimeError:
+                    # 没有运行中的循环，创建新的
+                    try:
+                        loop = asyncio.new_event_loop()
+                        asyncio.set_event_loop(loop)
+                        result = loop.run_until_complete(self.send_command(vx, vy, vz, yaw_rate))
+                        return result
+                    finally:
+                        try:
+                            if not loop.is_closed():
+                                loop.close()
+                        except:
+                            pass
             except Exception as e:
                 self.get_logger().error(f"异步任务执行失败: {e}")
                 return False
-            finally:
-                try:
-                    loop.close()
-                except:
-                    pass
         
         # 在新线程中执行异步命令
         command_thread = threading.Thread(target=send_command_task)
@@ -550,47 +505,84 @@ class DroneController(Node):
 
     async def start_offboard(self):
         """启动Offboard模式"""
-        # 首先检查当前模式
+        if not self.px4_connector.is_connected():
+            self.get_logger().error("[PX4] 未连接，无法启动Offboard模式")
+            return False
+
+        if not self.is_offboard:
+            try:
+                drone = self.px4_connector.get_drone()
+                if not drone:
+                    return False
+                
+                # 发送一个初始设定点
+                from mavsdk.offboard import VelocityBodyYawspeed
+                await drone.offboard.set_velocity_body(
+                    VelocityBodyYawspeed(0.0, 0.0, 0.0, 0.0))
+
+                # 启动Offboard模式
+                await drone.offboard.start()
+                self.is_offboard = True
+                self.get_logger().info("[PX4] Offboard模式已启动！")
+                return True
+            except Exception as e:
+                self.get_logger().error(f"[PX4] 启动Offboard模式失败: {e}")
+                return False
+        return True
+
+    async def send_command(self, vx, vy, vz, yaw_rate):
+        """发送控制命令"""
+        current_time = time.time()
+        
+        # 添加命令间隔控制
+        if not hasattr(self, 'last_command_time'):
+            self.last_command_time = 0
+        if not hasattr(self, 'command_interval'):
+            self.command_interval = 0.05  # 50ms间隔
+            
+        if current_time - self.last_command_time < self.command_interval:
+            return False
+
+        # 强制检查当前飞行模式
         current_mode = await self.check_flight_mode()
         if current_mode == "OFFBOARD":
-            self.get_logger().info("[PX4] 飞控已处于Offboard模式")
             self.is_offboard = True
-            return True
-            
-        # 检查解锁状态
-        armed = await self.check_armed_status()
-        if not armed:
-            self.get_logger().warn("[PX4] 未解锁，无法启动Offboard模式")
-            return False
-        
-        self.get_logger().info("[PX4] 准备启动Offboard模式...")
-        
+        else:
+            # 如果未启动Offboard模式，尝试启动
+            if not self.is_offboard:
+                self.get_logger().info("[PX4] 尝试启动Offboard模式...")
+                if not await self.start_offboard():
+                    self.get_logger().warn("[PX4] ⚠️ 无法启动Offboard模式，无法发送控制命令")
+                    return False
+                else:
+                    self.get_logger().info("[PX4] ✅ Offboard模式启动成功，可以发送控制命令")
+
+        # 发送速度控制命令
         try:
             drone = self.px4_connector.get_drone()
             if not drone:
                 return False
             
-            # 发送一个初始设定点
+            # 应用速度限制
+            vx_limited = max(min(vx, 30.0), -30.0)
+            vy_limited = max(min(vy, 15.0), -15.0)
+            vz_limited = max(min(vz, 10.0), -8.0)
+            yaw_rate_limited = max(min(yaw_rate, 45.0), -45.0)
+            
+            # 将角度转换为弧度
+            yaw_rate_rad = yaw_rate_limited * 3.14159 / 180.0
+            
             from mavsdk.offboard import VelocityBodyYawspeed
             await drone.offboard.set_velocity_body(
-                VelocityBodyYawspeed(0.0, 0.0, 0.0, 0.0))
+                VelocityBodyYawspeed(vx_limited, vy_limited, vz_limited, yaw_rate_rad))
             
-            # 启动Offboard模式
-            await drone.offboard.start()
-            self.is_offboard = True
-            self.get_logger().info("[PX4] Offboard模式已启动!")
+            self.last_command_time = current_time
+            self.get_logger().info(f"✅ 速度命令已发送: vx={vx_limited:.2f}, vy={vy_limited:.2f}, vz={vz_limited:.2f}, yaw_rate={yaw_rate_limited:.2f}°/s")
             return True
             
         except Exception as e:
-            # 如果失败，再次检查当前模式
-            current_mode = await self.check_flight_mode()
-            if current_mode == "OFFBOARD":
-                self.get_logger().info("[PX4] 飞控已处于Offboard模式")
-                self.is_offboard = True
-                return True
-            else:
-                self.get_logger().error(f"[PX4] 启动Offboard模式失败: {e}")
-                return False
+            self.get_logger().error(f"发送命令失败: {e}")
+            return False
 
     def shutdown(self):
         """关闭系统"""
