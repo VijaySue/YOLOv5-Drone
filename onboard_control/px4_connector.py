@@ -309,202 +309,7 @@ class PX4Connector:
                 print(f"数据收集异常: {e}")
                 await asyncio.sleep(5.0)
     
-    def _sync_data_collection_worker(self):
-        """持续数据收集工作线程"""
-        print("开始数据收集...")
-        
-        while self.connected and self.drone:
-            try:
-                def get_status_task():
-                    import asyncio
-                    
-                    async def async_get_status():
-                        drone = self.drone
-                        if not drone:
-                            return {}
-                        
-                        status_data = {}
-                        
-                        try:
-                            # 获取各种状态信息（使用独立变量处理异步生成器）
-                            battery_info = None
-                            position_info = None
-                            attitude_info = None
-                            flight_mode_info = None
-                            gps_info_data = None
-                            health_info = None
-                            
-                            # 获取电池信息
-                            battery_stream = None
-                            try:
-                                print("开始获取电池数据...")
-                                battery_stream = drone.telemetry.battery()
-                                battery_info = await asyncio.wait_for(battery_stream.__anext__(), timeout=1.0)
-                                print("电池数据获取成功")
-                            except Exception as e:
-                                print(f"电池数据获取失败: {e}")
-                            finally:
-                                if battery_stream:
-                                    try:
-                                        await battery_stream.aclose()
-                                    except:
-                                        pass
-                            
-                            # 获取位置信息
-                            position_stream = None
-                            try:
-                                print("开始获取位置数据...")
-                                position_stream = drone.telemetry.position()
-                                position_info = await asyncio.wait_for(position_stream.__anext__(), timeout=1.0)
-                                print("位置数据获取成功")
-                            except Exception as e:
-                                print(f"位置数据获取失败: {e}")
-                            finally:
-                                if position_stream:
-                                    try:
-                                        await position_stream.aclose()
-                                    except:
-                                        pass
-                            
-                            # 获取姿态信息
-                            attitude_stream = None
-                            try:
-                                print("开始获取姿态数据...")
-                                attitude_stream = drone.telemetry.attitude_euler()
-                                attitude_info = await asyncio.wait_for(attitude_stream.__anext__(), timeout=1.0)
-                                print("姿态数据获取成功")
-                            except Exception as e:
-                                print(f"姿态数据获取失败: {e}")
-                            finally:
-                                if attitude_stream:
-                                    try:
-                                        await attitude_stream.aclose()
-                                    except:
-                                        pass
-                            
-                            # 获取飞行模式
-                            flight_mode_stream = None
-                            try:
-                                print("开始获取飞行模式...")
-                                flight_mode_stream = drone.telemetry.flight_mode()
-                                flight_mode_info = await asyncio.wait_for(flight_mode_stream.__anext__(), timeout=1.0)
-                                print("飞行模式获取成功")
-                            except Exception as e:
-                                print(f"飞行模式获取失败: {e}")
-                            finally:
-                                if flight_mode_stream:
-                                    try:
-                                        await flight_mode_stream.aclose()
-                                    except:
-                                        pass
-                            
-                            # 获取GPS信息
-                            gps_stream = None
-                            try:
-                                print("开始获取GPS数据...")
-                                gps_stream = drone.telemetry.gps_info()
-                                gps_info_data = await asyncio.wait_for(gps_stream.__anext__(), timeout=1.0)
-                                print("GPS数据获取成功")
-                            except Exception as e:
-                                print(f"GPS数据获取失败: {e}")
-                            finally:
-                                if gps_stream:
-                                    try:
-                                        await gps_stream.aclose()
-                                    except:
-                                        pass
-                            
-                            # 获取健康状态
-                            health_stream = None
-                            try:
-                                print("开始获取健康状态...")
-                                health_stream = drone.telemetry.health()
-                                health_info = await asyncio.wait_for(health_stream.__anext__(), timeout=1.0)
-                                print("健康状态获取成功")
-                            except Exception as e:
-                                print(f"健康状态获取失败: {e}")
-                            finally:
-                                if health_stream:
-                                    try:
-                                        await health_stream.aclose()
-                                    except:
-                                        pass
-                            
-                            # 构建状态数据
-                            if battery_info:
-                                if battery_info.voltage_v > 0:
-                                    status_data['battery'] = f"{battery_info.voltage_v:.2f}V ({battery_info.remaining_percent*100:.1f}%)"
-                                else:
-                                    status_data['battery'] = "飞控未启动或数据无效"
-                            else:
-                                status_data['battery'] = "数据不可用"
-                            
-                            if position_info:
-                                if abs(position_info.latitude_deg) > 0.001 or abs(position_info.longitude_deg) > 0.001:
-                                    status_data['position'] = f"纬度:{position_info.latitude_deg:.6f}, 经度:{position_info.longitude_deg:.6f}, 高度:{position_info.relative_altitude_m:.2f}m"
-                                else:
-                                    status_data['position'] = "GPS未定位或飞控未启动"
-                            else:
-                                status_data['position'] = "数据不可用"
-                            
-                            if attitude_info:
-                                status_data['attitude'] = f"俯仰:{attitude_info.pitch_deg:.1f}°, 横滚:{attitude_info.roll_deg:.1f}°, 偏航:{attitude_info.yaw_deg:.1f}°"
-                            else:
-                                status_data['attitude'] = "数据不可用"
-                            
-                            if flight_mode_info:
-                                status_data['flight_mode'] = str(flight_mode_info)
-                            else:
-                                status_data['flight_mode'] = "数据不可用"
-                            
-                            if gps_info_data:
-                                status_data['gps'] = f"卫星数:{gps_info_data.num_satellites}, 精度:{gps_info_data.fix_type}"
-                            else:
-                                status_data['gps'] = "数据不可用"
-                            
-                            if health_info:
-                                health_status = []
-                                if health_info.is_gyrometer_calibration_ok:
-                                    health_status.append("陀螺仪正常")
-                                if health_info.is_accelerometer_calibration_ok:
-                                    health_status.append("加速度计正常")
-                                if health_info.is_magnetometer_calibration_ok:
-                                    health_status.append("磁力计正常")
-                                status_data['health'] = ", ".join(health_status) if health_status else "校准状态未知"
-                            else:
-                                status_data['health'] = "数据不可用"
-                            
-                            print("飞控数据收集完成")
-                            return status_data
-                            
-                        except Exception as e:
-                            print(f"获取飞控数据时出错: {e}")
-                            return {}
-                    
-                    loop = asyncio.new_event_loop()
-                    asyncio.set_event_loop(loop)
-                    try:
-                        result = loop.run_until_complete(async_get_status())
-                        return result
-                    finally:
-                        loop.close()
-                
-                # 获取状态数据
-                status_data = get_status_task()
-                
-                # 更新缓存数据
-                with self.data_lock:
-                    self.latest_data = status_data
-                    print(f"数据已更新到缓存，共{len(status_data)}项")
-                
-                # 等待一段时间再次获取
-                time.sleep(3.0)
-                
-            except Exception as e:
-                print(f"数据收集异常: {e}")
-                import traceback
-                print(f"异常堆栈: {traceback.format_exc()}")
-                time.sleep(5.0)  # 出错时等待更长时间
+
     
 
     
@@ -517,48 +322,20 @@ class PX4Connector:
             return self.latest_data.copy() if self.latest_data else None
     
     def send_velocity_command_sync(self, vx, vy, vz, yaw_rate):
-        """同步发送速度控制命令，在独立线程中处理异步操作"""
-        if not self.connected or not self.drone:
-            print("PX4未连接，无法发送控制指令")
+        """同步发送速度控制命令，使用已有的事件循环"""
+        if not self.connected or not self.drone or not self.data_loop:
+            print("PX4未连接或事件循环未就绪，无法发送控制指令")
             return False
         
-        # 使用线程池来处理异步操作，避免与ROS2事件循环冲突
-        import concurrent.futures
-        
-        def async_command_worker():
-            """在独立线程中运行异步命令"""
-            try:
-                # 创建新的事件循环
-                import asyncio
-                loop = asyncio.new_event_loop()
-                asyncio.set_event_loop(loop)
-                
-                try:
-                    return loop.run_until_complete(self._send_velocity_command_async(vx, vy, vz, yaw_rate))
-                finally:
-                    # 清理事件循环
-                    try:
-                        pending = asyncio.all_tasks(loop)
-                        if pending:
-                            for task in pending:
-                                task.cancel()
-                            loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
-                    finally:
-                        loop.close()
-                        
-            except Exception as e:
-                print(f"异步命令执行失败: {e}")
-                return False
-        
-        # 在线程池中执行异步操作
         try:
-            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-                future = executor.submit(async_command_worker)
-                result = future.result(timeout=5.0)  # 5秒超时
-                return result
-        except concurrent.futures.TimeoutError:
-            print("发送命令超时")
-            return False
+            # 使用已有的事件循环发送命令
+            future = asyncio.run_coroutine_threadsafe(
+                self._send_velocity_command_async(vx, vy, vz, yaw_rate),
+                self.data_loop
+            )
+            # 等待结果，设置超时
+            result = future.result(timeout=3.0)
+            return result
         except Exception as e:
             print(f"发送速度命令失败: {e}")
             return False
