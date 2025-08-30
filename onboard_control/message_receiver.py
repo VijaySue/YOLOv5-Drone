@@ -39,15 +39,4 @@ class DetectionSubscriber(Node):
                     
             print("\n".join(info))
 
-def main():
-    """主函数"""
-    rclpy.init()
-    try:
-        rclpy.spin(DetectionSubscriber())
-    except KeyboardInterrupt:
-        print("用户中断，退出程序")
-    finally:
-        rclpy.shutdown()
 
-if __name__ == '__main__':
-    main()
