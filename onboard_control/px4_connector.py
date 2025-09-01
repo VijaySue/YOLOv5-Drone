@@ -21,7 +21,7 @@ class PX4Connector:
         self.drone = None
         self.connected = False
         self.data_loop = None
-        self.data_thread = None
+
         self.latest_data = {}
         self.data_lock = threading.Lock()
     
@@ -208,10 +208,7 @@ class PX4Connector:
         """获取无人机对象"""
         return self.drone
     
-    def start_data_collection(self):
-        """启动数据收集线程"""
-        # 数据收集现在在连接的同一个事件循环中运行
-        print("数据收集将在连接事件循环中运行")
+
     
     async def _async_data_collection_continuous(self):
         """在同一事件循环中持续收集数据"""
@@ -309,10 +306,6 @@ class PX4Connector:
                 print(f"数据收集异常: {e}")
                 await asyncio.sleep(5.0)
     
-
-    
-
-    
     def get_status_data(self):
         """获取飞控状态数据"""
         if not self.connected or not self.drone:
@@ -356,14 +349,20 @@ class PX4Connector:
             
             # 检查并启动Offboard模式
             if not await self._ensure_offboard_mode():
+                print("无法确保Offboard模式，跳过命令发送")
                 return False
             
             # 发送速度命令
-            await self.drone.offboard.set_velocity_body(
-                VelocityBodyYawspeed(vx_limited, vy_limited, vz_limited, yaw_rate_rad)
-            )
-            
-            return True
+            try:
+                await self.drone.offboard.set_velocity_body(
+                    VelocityBodyYawspeed(vx_limited, vy_limited, vz_limited, yaw_rate_rad)
+                )
+                print(f"✅ 速度命令发送成功: vx={vx_limited:.2f}, vy={vy_limited:.2f}, vz={vz_limited:.2f}, yaw_rate={yaw_rate_limited:.2f}°/s")
+                return True
+                
+            except Exception as cmd_error:
+                print(f"❌ 速度命令发送失败: {cmd_error}")
+                return False
             
         except Exception as e:
             print(f"异步发送速度命令失败: {e}")
@@ -372,10 +371,23 @@ class PX4Connector:
     async def _ensure_offboard_mode(self):
         """确保Offboard模式已启动"""
         try:
-            # 简化的Offboard模式检查，避免复杂的异步流操作
             from mavsdk.offboard import VelocityBodyYawspeed
             
-            # 直接尝试启动Offboard模式，不检查当前状态
+            # 检查当前飞行模式
+            try:
+                flight_mode_stream = self.drone.telemetry.flight_mode()
+                current_mode = await asyncio.wait_for(flight_mode_stream.__anext__(), timeout=1.0)
+                await flight_mode_stream.aclose()
+                
+                # 如果已经在Offboard模式，直接返回
+                if "OFFBOARD" in str(current_mode).upper():
+                    print("已在Offboard模式")
+                    return True
+                    
+            except Exception as e:
+                print(f"检查飞行模式失败: {e}")
+            
+            # 尝试启动Offboard模式
             try:
                 # 发送初始设定点
                 await self.drone.offboard.set_velocity_body(
@@ -388,9 +400,13 @@ class PX4Connector:
                 return True
                 
             except Exception as offboard_error:
-                # 如果启动失败，可能已经在Offboard模式了
-                print(f"Offboard启动异常（可能已在Offboard模式）: {offboard_error}")
-                return True  # 假设已经在Offboard模式
+                error_msg = str(offboard_error)
+                if "UNKNOWN" in error_msg or "already" in error_msg.lower():
+                    print(f"Offboard可能已启动: {offboard_error}")
+                    return True
+                else:
+                    print(f"Offboard启动失败: {offboard_error}")
+                    return False
             
         except Exception as e:
             print(f"启动Offboard模式失败: {e}")
