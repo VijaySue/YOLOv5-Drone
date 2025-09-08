@@ -17,12 +17,21 @@ DEFAULT_CONFIG = {
     'target_lost_timeout': 1.0,
     'control_interval': 0.1,
     
-    # 攻击配置
-    'target_classes': ['person', 'pedestrian', 'car', 'bicycle', 'motorcycle', 'bus', 'truck', 'animal'],  # 添加更多目标类别，包括pedestrian
-    'forward_speed': 10.0,
-    'max_lateral_speed': 5.0,
-    'max_vertical_speed': 3.0,
-    'max_yaw_rate': 45.0,
+    # 固定翼飞机控制配置
+    'target_classes': ['person', 'pedestrian', 'car', 'bicycle', 'motorcycle', 'bus', 'truck', 'animal'],
+    'aircraft_type': 'fixed_wing',  # 固定翼飞机
+    
+    # 固定翼速度参数
+    'forward_speed': 15.0,  # 巡航速度 m/s
+    'min_cruise_speed': 12.0,  # 最小巡航速度，保持升力
+    'max_cruise_speed': 20.0,  # 最大巡航速度
+    
+    # 固定翼角速度参数
+    'max_yaw_rate': 30.0,  # 最大偏航率 度/秒
+    'max_pitch_rate': 25.0,  # 最大俯仰角速率 度/秒
+    'max_roll_angle': 45.0,  # 最大滚转角 度
+    
+    # 目标选择策略
     'target_selection': 'nearest',  # 'nearest', 'largest', 'center', 'confidence'
     
 

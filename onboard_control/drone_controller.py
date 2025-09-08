@@ -47,13 +47,16 @@ class DroneController(Node):
         self.detection_msg_count = 0  # 接收到的检测消息计数
         self.last_detection_check = time.time()  # 上次检查检测状态的时间
 
-        # 攻击配置
+        # 固定翼飞机配置
         self.target_classes = ATTACK_CONFIG['target_classes']
         self.forward_speed = ATTACK_CONFIG['forward_speed']
-        self.max_lateral_speed = ATTACK_CONFIG['max_lateral_speed']
-        self.max_vertical_speed = ATTACK_CONFIG['max_vertical_speed']
+        self.min_cruise_speed = ATTACK_CONFIG['min_cruise_speed']
+        self.max_cruise_speed = ATTACK_CONFIG['max_cruise_speed']
         self.max_yaw_rate = ATTACK_CONFIG['max_yaw_rate']
+        self.max_pitch_rate = ATTACK_CONFIG['max_pitch_rate']
+        self.max_roll_angle = ATTACK_CONFIG['max_roll_angle']
         self.target_selection = ATTACK_CONFIG['target_selection']
+        self.aircraft_type = ATTACK_CONFIG['aircraft_type']
 
         # Offboard模式相关
         self.is_offboard = False
@@ -273,13 +276,13 @@ class DroneController(Node):
                 self.send_control_command_for_target(best_target)
     
     def calculate_control_command(self, target_data):
-        """计算目标的控制指令
+        """计算固定翼飞机的控制指令
         
         Args:
             target_data: 目标数据 [x, y, w, h, conf, target_type]
             
         Returns:
-            tuple: (vx, vy, vz, yaw_rate) 控制指令
+            tuple: (vx, vy, vz, yaw_rate, pitch_rate, roll_angle) 控制指令
         """
         x, y, w, h, conf, target_type = target_data
         
@@ -287,21 +290,23 @@ class DroneController(Node):
         target_center_x = x + w / 2
         target_center_y = y + h / 2
         
-        # 使用跟踪器计算基础控制指令
-        vx, vy, vz, yaw_rate = self.tracker.calculate_control_command(
+        # 使用跟踪器计算基础控制指令（现在返回6个值）
+        vx, vy, vz, yaw_rate, pitch_rate, roll_angle = self.tracker.calculate_control_command(
             target_center_x, target_center_y, w, h
         )
         
-        # 应用速度限制
-        vx = self.forward_speed
-        vy = max(min(vy, self.max_lateral_speed), -self.max_lateral_speed)
-        vz = max(min(vz, self.max_vertical_speed), -self.max_vertical_speed)
+        # 应用固定翼飞机的速度和角度限制
+        vx = max(min(self.forward_speed, self.max_cruise_speed), self.min_cruise_speed)  # 保持在巡航速度范围内
+        vy = 0.0  # 固定翼不使用横向速度
+        vz = 0.0  # 固定翼不直接控制垂直速度
         yaw_rate = max(min(yaw_rate, self.max_yaw_rate), -self.max_yaw_rate)
+        pitch_rate = max(min(pitch_rate, self.max_pitch_rate), -self.max_pitch_rate)
+        roll_angle = max(min(roll_angle, self.max_roll_angle), -self.max_roll_angle)
         
-        return vx, vy, vz, yaw_rate
+        return vx, vy, vz, yaw_rate, pitch_rate, roll_angle
     
     def send_control_command_for_target(self, target_data):
-        """为指定目标发送控制指令
+        """为指定目标发送固定翼控制指令
         
         Args:
             target_data: 目标数据 [x, y, w, h, conf, target_type]
@@ -310,41 +315,71 @@ class DroneController(Node):
             self.get_logger().warn("PX4未连接，无法发送控制指令")
             return
             
-        # 计算控制指令
-        vx, vy, vz, yaw_rate = self.calculate_control_command(target_data)
+        # 计算控制指令（现在包含横滚角）
+        vx, vy, vz, yaw_rate, pitch_rate, roll_angle = self.calculate_control_command(target_data)
         
-        # 发送控制指令
-        self.send_velocity_command(vx, vy, vz, yaw_rate)
+        # 发送固定翼控制指令
+        self.send_fixed_wing_command(vx, vy, vz, yaw_rate, pitch_rate, roll_angle)
         
-        # 输出日志
+        # 输出详细的控制日志
         target_type = target_data[5]
-        self.get_logger().info(f"控制指令: vx={vx:.2f}, vy={vy:.2f}, vz={vz:.2f}, yaw_rate={yaw_rate:.2f}")
+        x, y, w, h = target_data[:4]
+        target_center_x = x + w / 2
+        target_center_y = y + h / 2
+        
+        self.get_logger().info(f"目标位置: 中心({target_center_x:.0f}, {target_center_y:.0f})")
+        self.get_logger().info(f"固定翼控制指令: roll_angle={roll_angle:.2f}°, pitch_rate={pitch_rate:.2f}°/s, yaw_rate={yaw_rate:.2f}°/s")
     
     def send_stop_command(self):
-        """发送停止指令"""
+        """发送固定翼停止指令"""
         if self.px4_connected:
-            self.send_velocity_command(0, 0, 0, 0)
-            self.get_logger().info("发送停止指令")
+            # 固定翼不能完全停止，保持最小巡航速度，所有角度归零
+            self.send_fixed_wing_command(self.forward_speed, 0, 0, 0, 0, 0)
+            self.get_logger().info("发送固定翼停止指令（保持巡航速度，水平飞行）")
     
-    def send_velocity_command(self, vx, vy, vz, yaw_rate):
-        """发送速度控制命令到PX4"""
+    def send_fixed_wing_command(self, vx, vy, vz, yaw_rate, pitch_rate, roll_angle):
+        """发送固定翼控制命令到PX4"""
         if not self.px4_connected:
             self.get_logger().warn("PX4未连接，无法发送控制指令")
             return False
         
         # 记录命令发送尝试
-        self.get_logger().info(f"📡 MAVLink命令: vx={vx:.2f}, vy={vy:.2f}, vz={vz:.2f}, yaw_rate={yaw_rate:.2f}")
+        self.get_logger().info(f"📡 固定翼MAVLink命令: roll_angle={roll_angle:.2f}°, pitch_rate={pitch_rate:.2f}°/s, yaw_rate={yaw_rate:.2f}°/s")
         
         # 简化的同步调用，避免事件循环问题
         try:
-            # 直接调用PX4连接器的同步方法
-            result = self.px4_connector.send_velocity_command_sync(vx, vy, vz, yaw_rate)
+            # 将俯仰角速率转换为俯仰角
+            if abs(pitch_rate) > 0.1:
+                pitch_angle = pitch_rate * 0.2  # 调整比例系数
+            else:
+                pitch_angle = 0.0  # 保持水平飞行
+            
+            # 限制角度范围
+            pitch_angle = max(min(pitch_angle, 15.0), -15.0)  # 限制俯仰角在±15度
+            roll_angle = max(min(roll_angle, 45.0), -45.0)    # 限制横滚角在±45度
+            
+            # 使用固定翼姿态控制接口
+            result = self.px4_connector.send_fixed_wing_attitude_command_sync(
+                vx, pitch_angle, roll_angle, yaw_rate
+            )
+            
             if result:
-                self.get_logger().info(f"✅ 速度命令已发送: vx={vx:.2f}, vy={vy:.2f}, vz={vz:.2f}, yaw_rate={yaw_rate:.2f}")
+                # 计算实际发送的角速率
+                roll_rate = roll_angle * 0.3  # 与px4_connector中的转换保持一致
+                self.get_logger().info(f"✅ 固定翼姿态命令已发送: roll_rate={roll_rate:.2f}°/s, pitch_rate={pitch_rate * 0.2:.2f}°/s, yaw_rate={yaw_rate:.2f}°/s, thrust=60%")
+            else:
+                # 如果姿态控制失败，回退到速度控制
+                self.get_logger().warn("姿态控制失败，回退到速度控制")
+                result = self.px4_connector.send_velocity_command_sync(vx, 0, 0, yaw_rate)
+                if result:
+                    self.get_logger().info(f"✅ 回退速度命令已发送: vx={vx:.2f}, yaw_rate={yaw_rate:.2f}")
+            
             return result
         except Exception as e:
-            self.get_logger().error(f"发送命令失败: {e}")
+            self.get_logger().error(f"发送固定翼命令失败: {e}")
             return False
+
+
 
     def print_status(self):
         """定期输出无人机状态信息"""

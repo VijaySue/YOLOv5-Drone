@@ -451,6 +451,25 @@ class PX4Connector:
             print(f"发送速度命令失败: {e}")
             return False
     
+    def send_fixed_wing_attitude_command_sync(self, airspeed, pitch_angle, roll_angle, yaw_rate):
+        """同步发送固定翼姿态控制命令"""
+        if not self.connected or not self.drone or not self.data_loop:
+            print("PX4未连接或事件循环未就绪，无法发送固定翼控制指令")
+            return False
+        
+        try:
+            # 使用已有的事件循环发送命令
+            future = asyncio.run_coroutine_threadsafe(
+                self._send_fixed_wing_attitude_async(airspeed, pitch_angle, roll_angle, yaw_rate),
+                self.data_loop
+            )
+            # 等待结果，设置超时
+            result = future.result(timeout=3.0)
+            return result
+        except Exception as e:
+            print(f"发送固定翼姿态命令失败: {e}")
+            return False
+    
     async def _send_velocity_command_async(self, vx, vy, vz, yaw_rate):
         """异步发送速度控制命令"""
         try:
@@ -484,6 +503,66 @@ class PX4Connector:
             
         except Exception as e:
             print(f"异步发送速度命令失败: {e}")
+            return False
+    
+    async def _send_fixed_wing_attitude_async(self, airspeed, pitch_angle, roll_angle, yaw_rate):
+        """异步发送固定翼姿态控制命令"""
+        try:
+            from mavsdk.offboard import AttitudeRate
+            import math
+            
+            # 应用限制
+            airspeed_limited = max(min(airspeed, 30.0), 8.0)  # 固定翼最小8m/s，最大30m/s
+            pitch_limited = max(min(pitch_angle, 30.0), -30.0)  # 俯仰角限制±30度
+            roll_limited = max(min(roll_angle, 45.0), -45.0)   # 滚转角限制±45度
+            yaw_rate_limited = max(min(yaw_rate, 30.0), -30.0) # 偏航率限制±30度/秒
+            
+            # 将角度转换为弧度
+            pitch_rad = pitch_limited * math.pi / 180.0
+            roll_rad = roll_limited * math.pi / 180.0
+            yaw_rate_rad = yaw_rate_limited * math.pi / 180.0
+            
+            # 检查并启动Offboard模式
+            if not await self._ensure_offboard_mode():
+                print("无法确保Offboard模式，跳过固定翼命令发送")
+                return False
+            
+            # 发送姿态控制命令
+            try:
+                # 对于固定翼，我们使用姿态角速率控制
+                # 这里简化处理：将俯仰角转换为俯仰角速率
+                pitch_rate = pitch_limited * 0.5  # 简单的比例控制
+                pitch_rate_rad = pitch_rate * math.pi / 180.0
+                
+                # 将横滚角转换为横滚角速率
+                roll_rate = roll_limited * 0.3  # 横滚角转换为角速率
+                roll_rate_rad = roll_rate * math.pi / 180.0
+                
+                # 创建AttitudeRate对象，使用位置参数: roll_rad_s, pitch_rad_s, yaw_rad_s, thrust_value
+                attitude_rate = AttitudeRate(
+                    roll_rate_rad,      # roll_rad_s
+                    pitch_rate_rad,     # pitch_rad_s
+                    yaw_rate_rad,       # yaw_rad_s
+                    0.6                 # thrust_value (60%推力)
+                )
+                
+                await self.drone.offboard.set_attitude_rate(attitude_rate)
+                print(f"✅ 固定翼姿态命令发送成功: roll_rate={roll_rate:.2f}°/s, pitch_rate={pitch_rate:.2f}°/s, yaw_rate={yaw_rate_limited:.2f}°/s, thrust=60%")
+                return True
+                
+            except Exception as cmd_error:
+                print(f"❌ 固定翼姿态命令发送失败: {cmd_error}")
+                # 如果姿态控制失败，回退到速度控制
+                print("回退到速度控制模式...")
+                from mavsdk.offboard import VelocityBodyYawspeed
+                await self.drone.offboard.set_velocity_body(
+                    VelocityBodyYawspeed(airspeed_limited, 0.0, 0.0, yaw_rate_rad)
+                )
+                print(f"✅ 回退速度命令发送成功: vx={airspeed_limited:.2f}, yaw_rate={yaw_rate_limited:.2f}°/s")
+                return True
+            
+        except Exception as e:
+            print(f"异步发送固定翼姿态命令失败: {e}")
             return False
     
     async def _ensure_offboard_mode(self):
