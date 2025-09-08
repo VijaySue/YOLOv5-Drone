@@ -58,16 +58,9 @@ class DroneController(Node):
         # Offboard模式相关
         self.is_offboard = False
 
-        # 通道控制
         self.detection_enabled = True
         
-        # 紧急控制状态
-        self.emergency_stop = False
-        self.auto_control_enabled = True
-        self.emergency_channel = self.config.get('emergency_channel', 13)
-        self.emergency_threshold = self.config.get('emergency_threshold', 1500)
-        if self.config.get('control_enabled', False):
-            self.detection_enabled = False
+
 
         # 订阅目标检测话题
         self.detection_topic = self.config.get('detection_topic', '/hobot_dnn_detection')
@@ -91,15 +84,7 @@ class DroneController(Node):
         # 创建检测状态检查定时器 (每10秒)
         self.detection_check_timer = self.create_timer(10.0, self.check_detection_status)
 
-        # 创建通道检查定时器 (10Hz)
-        if self.config.get('control_enabled', False):
-            self.channel_timer = self.create_timer(0.1, self.check_emergency_channel)
-        
-        # 紧急控制状态
-        self.emergency_stop = False
-        self.auto_control_enabled = True
-        self.emergency_channel = self.config.get('emergency_channel', 13)
-        self.emergency_threshold = self.config.get('emergency_threshold', 1500)
+
 
         # 尝试连接PX4
         self.connect_px4()
@@ -120,36 +105,7 @@ class DroneController(Node):
             self.get_logger().error(f"❌ PX4飞控连接失败: {str(e)}")
             self.px4_connected = False
 
-    def check_emergency_channel(self):
-        """检查紧急控制通道13状态"""
-        if not self.px4_connector.is_connected():
-            return
 
-        try:
-            # 获取RC通道状态
-            rc_channels = self.px4_connector.get_rc_channels()
-            if rc_channels and len(rc_channels) >= self.emergency_channel:
-                channel_value = rc_channels[self.emergency_channel - 1]  # 通道从0开始索引
-                
-                # 检查是否触发紧急停止
-                if channel_value > self.emergency_threshold and not self.emergency_stop:
-                    self.emergency_stop = True
-                    self.auto_control_enabled = False
-                    self.get_logger().warn(f"🚨 紧急停止触发！通道{self.emergency_channel}值: {channel_value}")
-                    self.get_logger().warn("🔄 切换到手动模式，停止自动控制")
-                    
-                    # 停止目标跟踪
-                    if hasattr(self, 'target_tracker') and self.target_tracker:
-                        self.target_tracker.stop_tracking()
-                
-                elif channel_value <= self.emergency_threshold and self.emergency_stop:
-                    self.emergency_stop = False
-                    self.auto_control_enabled = True
-                    self.get_logger().info(f"✅ 紧急停止解除，通道{self.emergency_channel}值: {channel_value}")
-                    self.get_logger().info("🎯 恢复自动控制模式")
-                    
-        except Exception as e:
-            self.get_logger().error(f"❌ 检查紧急通道失败: {str(e)}")
     
     def check_detection_status(self):
         """检查目标检测状态"""

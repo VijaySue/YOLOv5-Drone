@@ -318,18 +318,7 @@ class PX4Connector:
                     status_data['health'] = f"获取失败: {str(e)[:30]}"
                     print(f"健康状态获取失败: {e}")
                 
-                # 收集RC通道数据
-                try:
-                    rc_stream = self.drone.telemetry.rc_status()
-                    rc_data = await asyncio.wait_for(rc_stream.__anext__(), timeout=2.0)
-                    await rc_stream.aclose()
-                    
-                    with self.data_lock:
-                        self.latest_data['rc_channels'] = rc_data.channel_values_raw
-                except asyncio.TimeoutError:
-                    pass  # RC数据不是必需的，超时不打印错误
-                except Exception as e:
-                    pass  # RC数据收集失败也不打印错误，避免日志过多
+
                 
                 # 更新缓存数据
                 with self.data_lock:
@@ -449,7 +438,3 @@ class PX4Connector:
             print(f"启动Offboard模式失败: {e}")
             return False
     
-    def get_rc_channels(self):
-        """获取RC通道数据"""
-        with self.data_lock:
-            return self.latest_data.get('rc_channels', None)
