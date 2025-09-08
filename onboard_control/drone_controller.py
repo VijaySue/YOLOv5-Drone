@@ -477,9 +477,106 @@ class DroneController(Node):
     def shutdown(self):
         """关闭系统"""
         self.get_logger().info("正在关闭系统...")
+        
         if self.px4_connected:
-            self.send_velocity_command(0, 0, 0, 0)
+            try:
+                # 首先发送停止命令（趁事件循环还在运行）
+                self.get_logger().info("发送停止命令...")
+                try:
+                    self.send_velocity_command(0, 0, 0, 0)
+                except:
+                    self.get_logger().info("停止命令发送失败，连接可能已断开")
+                
+                # 趁事件循环还在运行，发送手动模式切换命令
+                self.get_logger().info("切换到手动模式...")
+                self._switch_to_manual_mode_like_offboard()
+                
+                # 现在才停止数据收集循环
+                self.get_logger().info("停止数据收集循环...")
+                self.px4_connector.connected = False
+                
+            except Exception as e:
+                self.get_logger().error(f"关闭过程中出错: {e}")
+            
+            # 最后停止MAVSDK服务器和事件循环
+            self.get_logger().info("停止MAVSDK服务器...")
             self.px4_connector.stop_mavsdk_server()
+        
         self.get_logger().info("系统已关闭")
+    
+    def _switch_to_manual_mode_like_offboard(self):
+        """像发送offboard模式一样切换到手动模式"""
+        try:
+            import asyncio
+            
+            # 如果事件循环还在运行，发送手动模式切换命令
+            if self.px4_connector.data_loop and not self.px4_connector.data_loop.is_closed():
+                try:
+                    # 使用与offboard相同的方式，短超时时间
+                    future = asyncio.run_coroutine_threadsafe(
+                        self._switch_to_manual_async(),
+                        self.px4_connector.data_loop
+                    )
+                    # 等待0.5秒
+                    result = future.result(timeout=0.5)
+                    if result:
+                        self.get_logger().info("✅ 已切换到手动模式")
+                    else:
+                        self.get_logger().info("手动模式切换状态未知")
+                except asyncio.TimeoutError:
+                    self.get_logger().info("切换手动模式超时，继续关闭流程")
+                except Exception as e:
+                    # 在关闭时，连接错误是正常的
+                    self.get_logger().info("连接已断开，模式切换跳过")
+            else:
+                self.get_logger().info("事件循环不可用，跳过模式切换")
+                
+        except Exception as e:
+            # 在关闭时忽略所有错误
+            self.get_logger().info("跳过模式切换")
+    
+    async def _switch_to_manual_async(self):
+        """异步切换到手动模式"""
+        try:
+            if self.px4_connector.drone:
+                # 先发送停止命令
+                from mavsdk.offboard import VelocityBodyYawspeed
+                await self.px4_connector.drone.offboard.set_velocity_body(
+                    VelocityBodyYawspeed(0.0, 0.0, 0.0, 0.0)
+                )
+                
+                # 停止Offboard模式，切换到手动模式
+                await self.px4_connector.drone.offboard.stop()
+                
+                # 可以尝试设置飞行模式为手动模式（如果支持的话）
+                try:
+                    await self.px4_connector.drone.action.set_flight_mode("MANUAL")
+                except:
+                    # 如果不支持直接设置手动模式，忽略错误
+                    pass
+                
+                return True
+        except Exception as e:
+            # 忽略切换时的错误，因为连接可能已经断开
+            pass
+        return False
+    
+    async def _stop_offboard_mode_async(self):
+        """异步停止Offboard模式"""
+        try:
+            if self.px4_connector.drone:
+                # 发送停止命令
+                from mavsdk.offboard import VelocityBodyYawspeed
+                await self.px4_connector.drone.offboard.set_velocity_body(
+                    VelocityBodyYawspeed(0.0, 0.0, 0.0, 0.0)
+                )
+                
+                # 停止Offboard模式
+                await self.px4_connector.drone.offboard.stop()
+                return True
+        except Exception as e:
+            # 忽略停止时的错误，因为连接可能已经断开
+            pass
+        return False
 
 

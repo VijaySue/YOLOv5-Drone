@@ -61,28 +61,92 @@ class PX4Connector:
     
     def stop_mavsdk_server(self):
         """停止MAVSDK服务器"""
-        # 停止数据收集
-        self.connected = False
-        if self.data_loop and not self.data_loop.is_closed():
-            # 安全地停止事件循环
-            self.data_loop.call_soon_threadsafe(self.data_loop.stop)
-            # 等待一下让循环停止
-            import time
-            time.sleep(0.5)
-            # 然后关闭循环
-            if not self.data_loop.is_closed():
-                self.data_loop.close()
+        print("正在停止MAVSDK服务器...")
         
-        if self.mavsdk_server_process is not None:
+        # 立即停止数据收集
+        self.connected = False
+        
+        # 先清理事件循环中的任务，等待它们正确退出
+        if self.data_loop and not self.data_loop.is_closed():
             try:
-                os.kill(self.mavsdk_server_process.pid, signal.SIGTERM)
-                self.mavsdk_server_process.wait(timeout=3)
-            except:
+                print("清理事件循环中的任务...")
+                
+                def cleanup_tasks():
+                    try:
+                        # 获取所有任务
+                        all_tasks = []
+                        try:
+                            all_tasks = [task for task in asyncio.all_tasks(self.data_loop) if not task.done()]
+                        except RuntimeError:
+                            pass
+                        
+                        print(f"找到 {len(all_tasks)} 个待处理任务")
+                        
+                        # 取消所有任务
+                        for task in all_tasks:
+                            if not task.done():
+                                task.cancel()
+                                print(f"已取消任务: {task.get_name() if hasattr(task, 'get_name') else 'unnamed'}")
+                        
+                        # 不要立即停止事件循环，让任务有时间清理
+                        
+                    except Exception as e:
+                        print(f"清理任务时出错: {e}")
+                
+                # 在事件循环中执行清理
                 try:
-                    os.kill(self.mavsdk_server_process.pid, signal.SIGKILL)
+                    self.data_loop.call_soon_threadsafe(cleanup_tasks)
+                except RuntimeError:
+                    print("事件循环已关闭，跳过任务清理")
+                
+                # 等待任务完成清理
+                import time
+                print("等待任务完成清理...")
+                time.sleep(1.0)
+                
+                # 现在停止事件循环
+                try:
+                    self.data_loop.call_soon_threadsafe(self.data_loop.stop)
+                    print("事件循环停止信号已发送")
+                except RuntimeError:
+                    print("事件循环已关闭")
+                
+                # 等待事件循环停止
+                time.sleep(0.5)
+                
+                # 关闭事件循环
+                try:
+                    if not self.data_loop.is_closed():
+                        self.data_loop.close()
+                        print("事件循环已关闭")
+                except Exception as e:
+                    print(f"关闭事件循环时出错: {e}")
+                
+            except Exception as e:
+                print(f"清理事件循环时出错: {e}")
+                try:
+                    if not self.data_loop.is_closed():
+                        self.data_loop.close()
                 except:
                     pass
+        
+        # 最后停止MAVSDK服务器进程
+        if self.mavsdk_server_process is not None:
+            try:
+                print("终止MAVSDK服务器进程...")
+                os.kill(self.mavsdk_server_process.pid, signal.SIGTERM)
+                self.mavsdk_server_process.wait(timeout=2)
+                print("MAVSDK服务器进程已终止")
+            except:
+                try:
+                    print("强制终止MAVSDK服务器进程...")
+                    os.kill(self.mavsdk_server_process.pid, signal.SIGKILL)
+                    print("MAVSDK服务器进程已强制终止")
+                except:
+                    print("无法终止MAVSDK服务器进程")
             self.mavsdk_server_process = None
+        
+        print("MAVSDK服务器停止完成")
     
     def connect_px4(self) -> bool:
         """连接到PX4飞控"""
@@ -216,6 +280,11 @@ class PX4Connector:
         
         while self.connected and self.drone:
             try:
+                # 在每次循环开始时检查连接状态
+                if not self.connected:
+                    print("数据收集循环：连接已断开，退出循环")
+                    break
+                    
                 status_data = {}
                 
                 # 获取电池信息
@@ -325,12 +394,35 @@ class PX4Connector:
                     self.latest_data = status_data
                     print(f"数据已更新到缓存，共{len(status_data)}项")
                 
+                # 在等待前再次检查连接状态
+                if not self.connected:
+                    print("数据收集循环：连接已断开，退出循环")
+                    break
+                
                 # 等待一段时间再次获取
                 await asyncio.sleep(3.0)
                 
+            except asyncio.CancelledError:
+                print("数据收集任务被取消，正常退出")
+                break
             except Exception as e:
-                print(f"数据收集异常: {e}")
-                await asyncio.sleep(5.0)
+                # 检查是否是连接断开导致的异常
+                if not self.connected:
+                    print("数据收集循环：连接已断开，退出循环")
+                    break
+                    
+                error_msg = str(e)
+                if "UNAVAILABLE" in error_msg or "Connection refused" in error_msg:
+                    print("数据收集异常：连接不可用，退出循环")
+                    break
+                else:
+                    print(f"数据收集异常: {e}")
+                    # 在异常等待前也检查连接状态
+                    if not self.connected:
+                        break
+                    await asyncio.sleep(5.0)
+        
+        print("数据收集循环已退出")
     
     def get_status_data(self):
         """获取飞控状态数据"""
