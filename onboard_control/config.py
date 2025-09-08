@@ -27,7 +27,9 @@ DEFAULT_CONFIG = {
     
     # 通道控制配置
     'control_channel': 'aux1',  # 'aux1'(通道5), 'aux2'(通道6), 'aux3'(通道7), 'aux4'(通道8)
+    'emergency_channel': 13,    # 紧急关闭通道 (通道13)
     'control_threshold': 0.5,   # 通道阈值: 大于此值时启用识别功能
+    'emergency_threshold': 1500, # 紧急关闭阈值: PWM值大于此值时关闭自动控制
     'control_enabled': True,    # 是否启用通道控制功能
     
     # 系统配置

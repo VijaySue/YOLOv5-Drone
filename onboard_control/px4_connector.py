@@ -221,10 +221,14 @@ class PX4Connector:
                 # 获取电池信息
                 try:
                     print("开始获取电池数据...")
-                    async for battery in self.drone.telemetry.battery():
-                        status_data['battery'] = f"{battery.voltage_v:.2f}V ({battery.remaining_percent*100:.1f}%)"
-                        print("电池数据获取成功")
-                        break
+                    battery_stream = self.drone.telemetry.battery()
+                    battery = await asyncio.wait_for(battery_stream.__anext__(), timeout=2.0)
+                    status_data['battery'] = f"{battery.voltage_v:.2f}V ({battery.remaining_percent*100:.1f}%)"
+                    print("电池数据获取成功")
+                    await battery_stream.aclose()
+                except asyncio.TimeoutError:
+                    status_data['battery'] = "超时：飞控未发送电池数据"
+                    print("电池数据获取超时")
                 except Exception as e:
                     status_data['battery'] = f"获取失败: {str(e)[:30]}"
                     print(f"电池数据获取失败: {e}")
@@ -232,13 +236,17 @@ class PX4Connector:
                 # 获取位置信息
                 try:
                     print("开始获取位置数据...")
-                    async for position in self.drone.telemetry.position():
-                        if abs(position.latitude_deg) > 0.001 or abs(position.longitude_deg) > 0.001:
-                            status_data['position'] = f"纬度:{position.latitude_deg:.6f}, 经度:{position.longitude_deg:.6f}, 高度:{position.relative_altitude_m:.2f}m"
-                        else:
-                            status_data['position'] = "GPS未定位或飞控未启动"
-                        print("位置数据获取成功")
-                        break
+                    position_stream = self.drone.telemetry.position()
+                    position = await asyncio.wait_for(position_stream.__anext__(), timeout=2.0)
+                    if abs(position.latitude_deg) > 0.001 or abs(position.longitude_deg) > 0.001:
+                        status_data['position'] = f"纬度:{position.latitude_deg:.6f}, 经度:{position.longitude_deg:.6f}, 高度:{position.relative_altitude_m:.2f}m"
+                    else:
+                        status_data['position'] = "GPS未定位或飞控未启动"
+                    print("位置数据获取成功")
+                    await position_stream.aclose()
+                except asyncio.TimeoutError:
+                    status_data['position'] = "超时：飞控未发送位置数据"
+                    print("位置数据获取超时")
                 except Exception as e:
                     status_data['position'] = f"获取失败: {str(e)[:30]}"
                     print(f"位置数据获取失败: {e}")
@@ -246,10 +254,14 @@ class PX4Connector:
                 # 获取姿态信息
                 try:
                     print("开始获取姿态数据...")
-                    async for attitude in self.drone.telemetry.attitude_euler():
-                        status_data['attitude'] = f"俯仰:{attitude.pitch_deg:.1f}°, 横滚:{attitude.roll_deg:.1f}°, 偏航:{attitude.yaw_deg:.1f}°"
-                        print("姿态数据获取成功")
-                        break
+                    attitude_stream = self.drone.telemetry.attitude_euler()
+                    attitude = await asyncio.wait_for(attitude_stream.__anext__(), timeout=2.0)
+                    status_data['attitude'] = f"俯仰:{attitude.pitch_deg:.1f}°, 横滚:{attitude.roll_deg:.1f}°, 偏航:{attitude.yaw_deg:.1f}°"
+                    print("姿态数据获取成功")
+                    await attitude_stream.aclose()
+                except asyncio.TimeoutError:
+                    status_data['attitude'] = "超时：飞控未发送姿态数据"
+                    print("姿态数据获取超时")
                 except Exception as e:
                     status_data['attitude'] = f"获取失败: {str(e)[:30]}"
                     print(f"姿态数据获取失败: {e}")
@@ -257,10 +269,14 @@ class PX4Connector:
                 # 获取飞行模式
                 try:
                     print("开始获取飞行模式...")
-                    async for flight_mode in self.drone.telemetry.flight_mode():
-                        status_data['flight_mode'] = str(flight_mode)
-                        print("飞行模式获取成功")
-                        break
+                    flight_mode_stream = self.drone.telemetry.flight_mode()
+                    flight_mode = await asyncio.wait_for(flight_mode_stream.__anext__(), timeout=2.0)
+                    status_data['flight_mode'] = str(flight_mode)
+                    print("飞行模式获取成功")
+                    await flight_mode_stream.aclose()
+                except asyncio.TimeoutError:
+                    status_data['flight_mode'] = "超时：飞控未发送飞行模式数据"
+                    print("飞行模式获取超时")
                 except Exception as e:
                     status_data['flight_mode'] = f"获取失败: {str(e)[:30]}"
                     print(f"飞行模式获取失败: {e}")
@@ -268,10 +284,14 @@ class PX4Connector:
                 # 获取GPS信息
                 try:
                     print("开始获取GPS数据...")
-                    async for gps in self.drone.telemetry.gps_info():
-                        status_data['gps'] = f"卫星数:{gps.num_satellites}, 精度:{gps.fix_type}"
-                        print("GPS数据获取成功")
-                        break
+                    gps_stream = self.drone.telemetry.gps_info()
+                    gps = await asyncio.wait_for(gps_stream.__anext__(), timeout=2.0)
+                    status_data['gps'] = f"卫星数:{gps.num_satellites}, 精度:{gps.fix_type}"
+                    print("GPS数据获取成功")
+                    await gps_stream.aclose()
+                except asyncio.TimeoutError:
+                    status_data['gps'] = "超时：飞控未发送GPS数据"
+                    print("GPS数据获取超时")
                 except Exception as e:
                     status_data['gps'] = f"获取失败: {str(e)[:30]}"
                     print(f"GPS数据获取失败: {e}")
@@ -279,20 +299,37 @@ class PX4Connector:
                 # 获取健康状态
                 try:
                     print("开始获取健康状态...")
-                    async for health in self.drone.telemetry.health():
-                        health_status = []
-                        if health.is_gyrometer_calibration_ok:
-                            health_status.append("陀螺仪正常")
-                        if health.is_accelerometer_calibration_ok:
-                            health_status.append("加速度计正常")
-                        if health.is_magnetometer_calibration_ok:
-                            health_status.append("磁力计正常")
-                        status_data['health'] = ", ".join(health_status) if health_status else "校准状态未知"
-                        print("健康状态获取成功")
-                        break
+                    health_stream = self.drone.telemetry.health()
+                    health = await asyncio.wait_for(health_stream.__anext__(), timeout=2.0)
+                    health_status = []
+                    if health.is_gyrometer_calibration_ok:
+                        health_status.append("陀螺仪正常")
+                    if health.is_accelerometer_calibration_ok:
+                        health_status.append("加速度计正常")
+                    if health.is_magnetometer_calibration_ok:
+                        health_status.append("磁力计正常")
+                    status_data['health'] = ", ".join(health_status) if health_status else "校准状态未知"
+                    print("健康状态获取成功")
+                    await health_stream.aclose()
+                except asyncio.TimeoutError:
+                    status_data['health'] = "超时：飞控未发送健康状态数据"
+                    print("健康状态获取超时")
                 except Exception as e:
                     status_data['health'] = f"获取失败: {str(e)[:30]}"
                     print(f"健康状态获取失败: {e}")
+                
+                # 收集RC通道数据
+                try:
+                    rc_stream = self.drone.telemetry.rc_status()
+                    rc_data = await asyncio.wait_for(rc_stream.__anext__(), timeout=2.0)
+                    await rc_stream.aclose()
+                    
+                    with self.data_lock:
+                        self.latest_data['rc_channels'] = rc_data.channel_values_raw
+                except asyncio.TimeoutError:
+                    pass  # RC数据不是必需的，超时不打印错误
+                except Exception as e:
+                    pass  # RC数据收集失败也不打印错误，避免日志过多
                 
                 # 更新缓存数据
                 with self.data_lock:
@@ -411,3 +448,8 @@ class PX4Connector:
         except Exception as e:
             print(f"启动Offboard模式失败: {e}")
             return False
+    
+    def get_rc_channels(self):
+        """获取RC通道数据"""
+        with self.data_lock:
+            return self.latest_data.get('rc_channels', None)

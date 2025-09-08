@@ -22,8 +22,8 @@ class TargetTracker:
         
         # 计算控制命令（简单的比例控制）
         yaw_rate = -normalized_x * 30.0  # 最大30度/秒
-        vz = normalized_y * 2.0  # 最大2米/秒
-        vx = 5.0  # 前进速度固定为5米/秒
+        vz = normalized_y * 15.0  # 最大15米/秒 (固定翼高速爬升/俯冲)
+        vx = 15.0  # 前进速度提高到15米/秒 (固定翼巡航速度)
         vy = 0.0  # 横向速度为0
         
         return vx, vy, vz, yaw_rate
