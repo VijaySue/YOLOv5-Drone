@@ -21,9 +21,7 @@ class PX4Connector:
         self.drone = None
         self.connected = False
         self.data_loop = None
-
-        self.latest_data = {}
-        self.data_lock = threading.Lock()
+        self.offboard_started = False  # 标记Offboard模式是否已启动
     
     def set_connection_url(self, connection_type: str, device: str = None):
         """设置连接URL"""
@@ -63,8 +61,9 @@ class PX4Connector:
         """停止MAVSDK服务器"""
         print("正在停止MAVSDK服务器...")
         
-        # 立即停止数据收集
+        # 立即停止连接
         self.connected = False
+        self.offboard_started = False  # 重置Offboard状态
         
         # 先清理事件循环中的任务，等待它们正确退出
         if self.data_loop and not self.data_loop.is_closed():
@@ -155,9 +154,9 @@ class PX4Connector:
         connect_thread.start()
         connect_thread.join(timeout=10)
         
-        # 数据收集已经在连接线程中启动，不需要额外的线程
+        # 连接已在连接线程中完成
         if self.connected:
-            print("数据收集已在连接线程中启动")
+            print("PX4连接已建立")
         
         return self.connected
     
@@ -168,12 +167,10 @@ class PX4Connector:
         asyncio.set_event_loop(self.data_loop)
         try:
             self.data_loop.run_until_complete(self._connect())
-            # 连接成功后，不关闭事件循环，让它继续运行用于数据收集
+            # 连接成功后，保持事件循环运行用于控制指令发送
             if self.connected:
-                print("保持事件循环运行用于数据收集...")
-                # 在同一个事件循环中启动数据收集
-                self.data_loop.create_task(self._async_data_collection_continuous())
-                # 让事件循环持续运行
+                print("保持事件循环运行用于控制指令...")
+                # 让事件循环持续运行用于控制指令发送
                 print("开始运行事件循环...")
                 self.data_loop.run_forever()
         except Exception as e:
@@ -274,182 +271,9 @@ class PX4Connector:
     
 
     
-    async def _async_data_collection_continuous(self):
-        """在同一事件循环中持续收集数据"""
-        print("开始持续数据收集...")
-        
-        while self.connected and self.drone:
-            try:
-                # 在每次循环开始时检查连接状态
-                if not self.connected:
-                    print("数据收集循环：连接已断开，退出循环")
-                    break
-                    
-                status_data = {}
-                
-                # 获取电池信息
-                try:
-                    print("开始获取电池数据...")
-                    battery_stream = self.drone.telemetry.battery()
-                    battery = await asyncio.wait_for(battery_stream.__anext__(), timeout=2.0)
-                    status_data['battery'] = f"{battery.voltage_v:.2f}V ({battery.remaining_percent*100:.1f}%)"
-                    print("电池数据获取成功")
-                    await battery_stream.aclose()
-                except asyncio.TimeoutError:
-                    status_data['battery'] = "超时：飞控未发送电池数据"
-                    print("电池数据获取超时")
-                except Exception as e:
-                    status_data['battery'] = f"获取失败: {str(e)[:30]}"
-                    print(f"电池数据获取失败: {e}")
-                
-                # 获取位置信息
-                try:
-                    print("开始获取位置数据...")
-                    position_stream = self.drone.telemetry.position()
-                    position = await asyncio.wait_for(position_stream.__anext__(), timeout=2.0)
-                    if abs(position.latitude_deg) > 0.001 or abs(position.longitude_deg) > 0.001:
-                        status_data['position'] = f"纬度:{position.latitude_deg:.6f}, 经度:{position.longitude_deg:.6f}, 高度:{position.relative_altitude_m:.2f}m"
-                    else:
-                        status_data['position'] = "GPS未定位或飞控未启动"
-                    print("位置数据获取成功")
-                    await position_stream.aclose()
-                except asyncio.TimeoutError:
-                    status_data['position'] = "超时：飞控未发送位置数据"
-                    print("位置数据获取超时")
-                except Exception as e:
-                    status_data['position'] = f"获取失败: {str(e)[:30]}"
-                    print(f"位置数据获取失败: {e}")
-                
-                # 获取姿态信息
-                try:
-                    print("开始获取姿态数据...")
-                    attitude_stream = self.drone.telemetry.attitude_euler()
-                    attitude = await asyncio.wait_for(attitude_stream.__anext__(), timeout=2.0)
-                    status_data['attitude'] = f"俯仰:{attitude.pitch_deg:.1f}°, 横滚:{attitude.roll_deg:.1f}°, 偏航:{attitude.yaw_deg:.1f}°"
-                    print("姿态数据获取成功")
-                    await attitude_stream.aclose()
-                except asyncio.TimeoutError:
-                    status_data['attitude'] = "超时：飞控未发送姿态数据"
-                    print("姿态数据获取超时")
-                except Exception as e:
-                    status_data['attitude'] = f"获取失败: {str(e)[:30]}"
-                    print(f"姿态数据获取失败: {e}")
-                
-                # 获取飞行模式
-                try:
-                    print("开始获取飞行模式...")
-                    flight_mode_stream = self.drone.telemetry.flight_mode()
-                    flight_mode = await asyncio.wait_for(flight_mode_stream.__anext__(), timeout=2.0)
-                    status_data['flight_mode'] = str(flight_mode)
-                    print("飞行模式获取成功")
-                    await flight_mode_stream.aclose()
-                except asyncio.TimeoutError:
-                    status_data['flight_mode'] = "超时：飞控未发送飞行模式数据"
-                    print("飞行模式获取超时")
-                except Exception as e:
-                    status_data['flight_mode'] = f"获取失败: {str(e)[:30]}"
-                    print(f"飞行模式获取失败: {e}")
-                
-                # 获取GPS信息
-                try:
-                    print("开始获取GPS数据...")
-                    gps_stream = self.drone.telemetry.gps_info()
-                    gps = await asyncio.wait_for(gps_stream.__anext__(), timeout=2.0)
-                    status_data['gps'] = f"卫星数:{gps.num_satellites}, 精度:{gps.fix_type}"
-                    print("GPS数据获取成功")
-                    await gps_stream.aclose()
-                except asyncio.TimeoutError:
-                    status_data['gps'] = "超时：飞控未发送GPS数据"
-                    print("GPS数据获取超时")
-                except Exception as e:
-                    status_data['gps'] = f"获取失败: {str(e)[:30]}"
-                    print(f"GPS数据获取失败: {e}")
-                
-                # 获取健康状态
-                try:
-                    print("开始获取健康状态...")
-                    health_stream = self.drone.telemetry.health()
-                    health = await asyncio.wait_for(health_stream.__anext__(), timeout=2.0)
-                    health_status = []
-                    if health.is_gyrometer_calibration_ok:
-                        health_status.append("陀螺仪正常")
-                    if health.is_accelerometer_calibration_ok:
-                        health_status.append("加速度计正常")
-                    if health.is_magnetometer_calibration_ok:
-                        health_status.append("磁力计正常")
-                    status_data['health'] = ", ".join(health_status) if health_status else "校准状态未知"
-                    print("健康状态获取成功")
-                    await health_stream.aclose()
-                except asyncio.TimeoutError:
-                    status_data['health'] = "超时：飞控未发送健康状态数据"
-                    print("健康状态获取超时")
-                except Exception as e:
-                    status_data['health'] = f"获取失败: {str(e)[:30]}"
-                    print(f"健康状态获取失败: {e}")
-                
 
-                
-                # 更新缓存数据
-                with self.data_lock:
-                    self.latest_data = status_data
-                    print(f"数据已更新到缓存，共{len(status_data)}项")
-                
-                # 在等待前再次检查连接状态
-                if not self.connected:
-                    print("数据收集循环：连接已断开，退出循环")
-                    break
-                
-                # 等待一段时间再次获取
-                await asyncio.sleep(3.0)
-                
-            except asyncio.CancelledError:
-                print("数据收集任务被取消，正常退出")
-                break
-            except Exception as e:
-                # 检查是否是连接断开导致的异常
-                if not self.connected:
-                    print("数据收集循环：连接已断开，退出循环")
-                    break
-                    
-                error_msg = str(e)
-                if "UNAVAILABLE" in error_msg or "Connection refused" in error_msg:
-                    print("数据收集异常：连接不可用，退出循环")
-                    break
-                else:
-                    print(f"数据收集异常: {e}")
-                    # 在异常等待前也检查连接状态
-                    if not self.connected:
-                        break
-                    await asyncio.sleep(5.0)
-        
-        print("数据收集循环已退出")
     
-    def get_status_data(self):
-        """获取飞控状态数据"""
-        if not self.connected or not self.drone:
-            return None
-        
-        with self.data_lock:
-            return self.latest_data.copy() if self.latest_data else None
-    
-    def send_velocity_command_sync(self, vx, vy, vz, yaw_rate):
-        """同步发送速度控制命令，使用已有的事件循环"""
-        if not self.connected or not self.drone or not self.data_loop:
-            print("PX4未连接或事件循环未就绪，无法发送控制指令")
-            return False
-        
-        try:
-            # 使用已有的事件循环发送命令
-            future = asyncio.run_coroutine_threadsafe(
-                self._send_velocity_command_async(vx, vy, vz, yaw_rate),
-                self.data_loop
-            )
-            # 等待结果，设置超时
-            result = future.result(timeout=3.0)
-            return result
-        except Exception as e:
-            print(f"发送速度命令失败: {e}")
-            return False
+
     
     def send_fixed_wing_attitude_command_sync(self, airspeed, pitch_angle, roll_angle, yaw_rate):
         """同步发送固定翼姿态控制命令"""
@@ -470,40 +294,7 @@ class PX4Connector:
             print(f"发送固定翼姿态命令失败: {e}")
             return False
     
-    async def _send_velocity_command_async(self, vx, vy, vz, yaw_rate):
-        """异步发送速度控制命令"""
-        try:
-            from mavsdk.offboard import VelocityBodyYawspeed
-            
-            # 应用速度限制
-            vx_limited = max(min(vx, 30.0), -30.0)
-            vy_limited = max(min(vy, 15.0), -15.0)
-            vz_limited = max(min(vz, 10.0), -8.0)
-            yaw_rate_limited = max(min(yaw_rate, 45.0), -45.0)
-            
-            # 将角度转换为弧度
-            yaw_rate_rad = yaw_rate_limited * 3.14159 / 180.0
-            
-            # 检查并启动Offboard模式
-            if not await self._ensure_offboard_mode():
-                print("无法确保Offboard模式，跳过命令发送")
-                return False
-            
-            # 发送速度命令
-            try:
-                await self.drone.offboard.set_velocity_body(
-                    VelocityBodyYawspeed(vx_limited, vy_limited, vz_limited, yaw_rate_rad)
-                )
-                print(f"✅ 速度命令发送成功: vx={vx_limited:.2f}, vy={vy_limited:.2f}, vz={vz_limited:.2f}, yaw_rate={yaw_rate_limited:.2f}°/s")
-                return True
-                
-            except Exception as cmd_error:
-                print(f"❌ 速度命令发送失败: {cmd_error}")
-                return False
-            
-        except Exception as e:
-            print(f"异步发送速度命令失败: {e}")
-            return False
+
     
     async def _send_fixed_wing_attitude_async(self, airspeed, pitch_angle, roll_angle, yaw_rate):
         """异步发送固定翼姿态控制命令"""
@@ -552,14 +343,7 @@ class PX4Connector:
                 
             except Exception as cmd_error:
                 print(f"❌ 固定翼姿态命令发送失败: {cmd_error}")
-                # 如果姿态控制失败，回退到速度控制
-                print("回退到速度控制模式...")
-                from mavsdk.offboard import VelocityBodyYawspeed
-                await self.drone.offboard.set_velocity_body(
-                    VelocityBodyYawspeed(airspeed_limited, 0.0, 0.0, yaw_rate_rad)
-                )
-                print(f"✅ 回退速度命令发送成功: vx={airspeed_limited:.2f}, yaw_rate={yaw_rate_limited:.2f}°/s")
-                return True
+                return False
             
         except Exception as e:
             print(f"异步发送固定翼姿态命令失败: {e}")
@@ -568,38 +352,45 @@ class PX4Connector:
     async def _ensure_offboard_mode(self):
         """确保Offboard模式已启动"""
         try:
-            from mavsdk.offboard import VelocityBodyYawspeed
-            
-            # 检查当前飞行模式
+            # 检查当前飞行模式，如果是LAND模式则拒绝发送控制命令
             try:
                 flight_mode_stream = self.drone.telemetry.flight_mode()
                 current_mode = await asyncio.wait_for(flight_mode_stream.__anext__(), timeout=1.0)
                 await flight_mode_stream.aclose()
                 
-                # 如果已经在Offboard模式，直接返回
-                if "OFFBOARD" in str(current_mode).upper():
-                    print("已在Offboard模式")
-                    return True
+                mode_str = str(current_mode).upper()
+                if "RTL" in mode_str or "RETURN" in mode_str:
+                    print("⚠️ 飞机处于返航模式，拒绝发送控制命令")
+                    return False
                     
             except Exception as e:
                 print(f"检查飞行模式失败: {e}")
+        
+        # 如果已经启动过，直接返回
+        if self.offboard_started:
+            return True
+            
+        try:
+            from mavsdk.offboard import AttitudeRate
             
             # 尝试启动Offboard模式
             try:
-                # 发送初始设定点
-                await self.drone.offboard.set_velocity_body(
-                    VelocityBodyYawspeed(0.0, 0.0, 0.0, 0.0)
+                # 发送初始姿态率设定点（固定翼用姿态率控制）
+                await self.drone.offboard.set_attitude_rate(
+                    AttitudeRate(0.0, 0.0, 0.0, 0.0)
                 )
                 
                 # 启动Offboard模式
                 await self.drone.offboard.start()
                 print("Offboard模式启动成功")
+                self.offboard_started = True
                 return True
                 
             except Exception as offboard_error:
                 error_msg = str(offboard_error)
-                if "UNKNOWN" in error_msg or "already" in error_msg.lower():
-                    print(f"Offboard可能已启动: {offboard_error}")
+                if "already" in error_msg.lower():
+                    print(f"Offboard已启动: {offboard_error}")
+                    self.offboard_started = True
                     return True
                 else:
                     print(f"Offboard启动失败: {offboard_error}")

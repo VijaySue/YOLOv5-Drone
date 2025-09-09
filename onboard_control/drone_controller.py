@@ -81,8 +81,7 @@ class DroneController(Node):
         # 创建控制循环定时器 (50Hz)
         self.control_timer = self.create_timer(0.02, self.control_loop)
 
-        # 创建状态输出定时器 (每3秒)
-        self.status_timer = self.create_timer(3.0, self.print_status)
+
 
         # 创建检测状态检查定时器 (每10秒)
         self.detection_check_timer = self.create_timer(10.0, self.check_detection_status)
@@ -368,11 +367,7 @@ class DroneController(Node):
                 roll_rate = roll_angle * 0.3  # 与px4_connector中的转换保持一致
                 self.get_logger().info(f"✅ 固定翼姿态命令已发送: roll_rate={roll_rate:.2f}°/s, pitch_rate={pitch_rate * 0.2:.2f}°/s, yaw_rate={yaw_rate:.2f}°/s, thrust=60%")
             else:
-                # 如果姿态控制失败，回退到速度控制
-                self.get_logger().warn("姿态控制失败，回退到速度控制")
-                result = self.px4_connector.send_velocity_command_sync(vx, 0, 0, yaw_rate)
-                if result:
-                    self.get_logger().info(f"✅ 回退速度命令已发送: vx={vx:.2f}, yaw_rate={yaw_rate:.2f}")
+                self.get_logger().error("❌ 固定翼姿态控制失败")
             
             return result
         except Exception as e:
@@ -381,88 +376,7 @@ class DroneController(Node):
 
 
 
-    def print_status(self):
-        """定期输出无人机状态信息"""
-        try:
-            self.get_logger().info("DEBUG: 开始获取飞控状态数据...")
 
-            # 构建状态信息
-            status_msg = "\n----- 无人机状态 -----\n"
-
-            if self.px4_connector.is_connected():
-                # 获取实际的飞控数据
-                status_data = self.px4_connector.get_status_data()
-                
-                if status_data:
-                    status_msg += f"电池: {status_data.get('battery', '数据不可用')}\n"
-                    
-                    # 检查GPS状态，如果没有定位则显示警告
-                    gps_info = status_data.get('gps', '')
-                    if 'NO_FIX' in gps_info or '卫星数:0' in gps_info:
-                        position_info = status_data.get('position', '数据不可用')
-                        status_msg += f"位置: {position_info} [警告: GPS未定位，坐标不可靠]\n"
-                    else:
-                        status_msg += f"位置: {status_data.get('position', '数据不可用')}\n"
-                    
-                    status_msg += f"姿态: {status_data.get('attitude', '数据不可用')}\n"
-                    status_msg += f"飞行模式: {status_data.get('flight_mode', '数据不可用')}\n"
-                    status_msg += f"GPS: {status_data.get('gps', '数据不可用')}\n"
-                    status_msg += f"健康状态: {status_data.get('health', '数据不可用')}\n"
-                    
-                    # 根据GPS状态给出建议
-                    if 'NO_FIX' in gps_info or '卫星数:0' in gps_info:
-                        status_msg += "连接状态: MAVSDK已连接，飞控正常通信\n"
-                        status_msg += "建议: GPS未定位，请检查GPS天线或移至开阔区域\n"
-                    else:
-                        status_msg += "连接状态: MAVSDK已连接，飞控正常通信\n"
-                        status_msg += "建议: 系统运行正常\n"
-                else:
-                    status_msg += "电池: 连接正常，等待数据...\n"
-                    status_msg += "位置: 连接正常，等待数据...\n"
-                    status_msg += "姿态: 连接正常，等待数据...\n"
-                    status_msg += "飞行模式: 连接正常，等待数据...\n"
-                    status_msg += "GPS: 连接正常，等待数据...\n"
-                    status_msg += "健康状态: 连接正常，等待数据...\n"
-                    status_msg += "连接状态: MAVSDK已连接，等待飞控数据\n"
-                    status_msg += "建议: 检查飞控数据流\n"
-            else:
-                status_msg += "电池: 数据不可用\n"
-                status_msg += "位置: 数据不可用\n"
-                status_msg += "姿态: 数据不可用\n"
-                status_msg += "飞行模式: 数据不可用\n"
-                status_msg += "GPS: 数据不可用\n"
-                status_msg += "健康状态: 数据不可用\n"
-                status_msg += "连接状态: MAVSDK连接断开\n"
-                status_msg += "建议: 检查飞控连接\n"
-
-            # 目标检测状态
-            with self.target_lock:
-                # 显示所有检测到的目标
-                if self.all_detected_targets:
-                    all_target_count = len(self.all_detected_targets)
-                    all_target_types = list(set([t[5] for t in self.all_detected_targets]))
-                    status_msg += f"目标检测: 检测到 {all_target_count} 个目标 ({', '.join(all_target_types)})\n"
-                    
-                    # 显示可控制的目标
-                    if self.detected_targets:
-                        control_target_count = len(self.detected_targets)
-                        control_target_types = list(set([t[5] for t in self.detected_targets]))
-                        status_msg += f"可控制目标: {control_target_count} 个 ({', '.join(control_target_types)})\n"
-                    else:
-                        status_msg += "可控制目标: 0 个 (无匹配的目标类型)\n"
-                else:
-                    status_msg += "目标检测: 未检测到目标\n"
-
-            # 添加MAVLink通信状态检查
-            status_msg += self.check_mavlink_communication()
-
-            status_msg += "-----------------------"
-            self.get_logger().info(status_msg)
-
-        except Exception as e:
-            self.get_logger().error(f"DEBUG: 获取状态信息异常: {e}")
-            import traceback
-            self.get_logger().error(f"DEBUG: 异常堆栈: {traceback.format_exc()}")
     
     def check_mavlink_communication(self):
         """检查MAVLink通信状态"""
@@ -518,7 +432,8 @@ class DroneController(Node):
                 # 首先发送停止命令（趁事件循环还在运行）
                 self.get_logger().info("发送停止命令...")
                 try:
-                    self.send_velocity_command(0, 0, 0, 0)
+                    # 发送零姿态率命令停止飞机
+                    self.px4_connector.send_attitude_rate_command_sync(0, 0, 0, 0)
                 except:
                     self.get_logger().info("停止命令发送失败，连接可能已断开")
                 
@@ -526,8 +441,8 @@ class DroneController(Node):
                 self.get_logger().info("切换到手动模式...")
                 self._switch_to_manual_mode_like_offboard()
                 
-                # 现在才停止数据收集循环
-                self.get_logger().info("停止数据收集循环...")
+                # 停止PX4连接
+                self.get_logger().info("停止PX4连接...")
                 self.px4_connector.connected = False
                 
             except Exception as e:
@@ -575,9 +490,9 @@ class DroneController(Node):
         try:
             if self.px4_connector.drone:
                 # 先发送停止命令
-                from mavsdk.offboard import VelocityBodyYawspeed
-                await self.px4_connector.drone.offboard.set_velocity_body(
-                    VelocityBodyYawspeed(0.0, 0.0, 0.0, 0.0)
+                from mavsdk.offboard import AttitudeRate
+                await self.px4_connector.drone.offboard.set_attitude_rate(
+                    AttitudeRate(0.0, 0.0, 0.0, 0.0)
                 )
                 
                 # 停止Offboard模式，切换到手动模式
@@ -601,9 +516,9 @@ class DroneController(Node):
         try:
             if self.px4_connector.drone:
                 # 发送停止命令
-                from mavsdk.offboard import VelocityBodyYawspeed
-                await self.px4_connector.drone.offboard.set_velocity_body(
-                    VelocityBodyYawspeed(0.0, 0.0, 0.0, 0.0)
+                from mavsdk.offboard import AttitudeRate
+                await self.px4_connector.drone.offboard.set_attitude_rate(
+                    AttitudeRate(0.0, 0.0, 0.0, 0.0)
                 )
                 
                 # 停止Offboard模式
