@@ -14,15 +14,15 @@ class DetectionSubscriber(Node):
         self.create_subscription(
             PerceptionTargets,
             '/hobot_dnn_detection',
-            self.detection_callback,
+            self.display_detection_results,
             10
         )
-        print("YOLO识别结果接收节点已启动，等待消息...")
+        self.get_logger().info("YOLO识别结果接收节点已启动，等待消息...")
 
-    def detection_callback(self, msg):
-        """处理并显示检测结果"""
+    def display_detection_results(self, msg):
+        """显示检测结果（调试用）"""
         target_count = len(msg.targets)
-        print(f"接收到检测消息，包含 {target_count} 个目标")
+        self.get_logger().info(f"接收到检测消息，包含 {target_count} 个目标")
         
         if target_count == 0:
             return
@@ -37,6 +37,4 @@ class DetectionSubscriber(Node):
                 if hasattr(target, 'score'):
                     info.append(f"  置信度: {target.score:.2f}")
                     
-            print("\n".join(info))
-
-
+            self.get_logger().info("\n".join(info))

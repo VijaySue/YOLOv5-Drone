@@ -2,26 +2,38 @@
 
 import os
 import time
-import subprocess
-import threading
-import signal
 import asyncio
+import subprocess
+import math
+import logging
+import threading
+import traceback
 from typing import Dict, Any
+from mavsdk import System
+from mavsdk.offboard import AttitudeRate, Attitude
 
 class PX4Connector:
-    """PX4连接器类，负责与PX4飞控通信"""
+    """PX4连接器类"""
     
     def __init__(self, config: Dict[str, Any]):
         """初始化PX4连接器"""
-        self.config = config
-        self.mavsdk_server_address = config.get('mavsdk_server_address', 'localhost')
-        self.mavsdk_server_port = config.get('mavsdk_server_port', 50051)
-        self.connection_url = config.get('connection_url_serial_linux', 'serial:///dev/ttyACM0:115200')
-        self.mavsdk_server_process = None
-        self.drone = None
+        self.drone = System()
         self.connected = False
-        self.data_loop = None
-        self.offboard_started = False  # 标记Offboard模式是否已启动
+        self.mavsdk_server_process = None
+        self.connection_url = 'udp://:14540'  # 默认值，将被set_connection_url覆盖
+        self.offboard_started = False
+        self.logger = logging.getLogger(__name__)
+        self.event_loop = None  # 保存事件循环引用
+        self.loop_thread = None  # 保存事件循环线程引用
+        
+        # 从配置中读取限制参数
+        self.max_roll_rate = config.get('max_roll_rate', 45.0)
+        self.max_pitch_rate = config.get('max_pitch_rate', 30.0)
+        self.max_yaw_rate = config.get('max_yaw_rate', 30.0)
+        
+        # 飞行模式监听
+        self.current_flight_mode = None
+        self.flight_mode_callback = None
     
     def set_connection_url(self, connection_type: str, device: str = None):
         """设置连接URL"""
@@ -34,163 +46,114 @@ class PX4Connector:
             return True
         
         try:
-            current_dir = os.path.dirname(os.path.abspath(__file__))
-            
             # 使用Linux系统的MAVSDK服务器
             mavsdk_server_path = "/usr/local/lib/python3.8/dist-packages/mavsdk/bin/mavsdk_server"
-            if not os.path.exists(mavsdk_server_path):
-                # 尝试查找其他可能的路径
-                mavsdk_server_path = os.path.join(current_dir, "mavsdk_server_linux_x64")
-                if not os.path.exists(mavsdk_server_path):
-                    mavsdk_server_path = "./mavsdk_server_linux_x64"
-                    if os.path.exists(mavsdk_server_path) and not os.access(mavsdk_server_path, os.X_OK):
-                        os.chmod(mavsdk_server_path, 0o755)
             
-            cmd = [mavsdk_server_path, "-p", str(self.mavsdk_server_port), self.connection_url]
+            if not os.path.exists(mavsdk_server_path):
+                self.logger.error(f"MAVSDK服务器不存在: {mavsdk_server_path}")
+                return False
+            
+            # 启动MAVSDK服务器
+            cmd = [mavsdk_server_path, "-p", "50051"]
+            self.logger.info(f"启动MAVSDK服务器: {' '.join(cmd)}")
+            
             self.mavsdk_server_process = subprocess.Popen(
-                cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE
             )
             
-            time.sleep(2)
-            return True
+            # 等待服务器启动
+            time.sleep(2)  # 减少等待时间
+            
+            # 检查进程是否还在运行
+            if self.mavsdk_server_process.poll() is None:
+                self.logger.info("MAVSDK服务器启动成功")
+                return True
+            else:
+                self.logger.error("MAVSDK服务器启动失败")
+                return False
+                
         except Exception as e:
-            print(f"启动MAVSDK服务器失败: {e}")
+            self.logger.error(f"启动MAVSDK服务器时出错: {e}")
             return False
     
     def stop_mavsdk_server(self):
         """停止MAVSDK服务器"""
-        print("正在停止MAVSDK服务器...")
-        
-        # 立即停止连接
-        self.connected = False
-        self.offboard_started = False  # 重置Offboard状态
-        
-        # 先清理事件循环中的任务，等待它们正确退出
-        if self.data_loop and not self.data_loop.is_closed():
+        # 停止事件循环
+        if self.event_loop and not self.event_loop.is_closed():
             try:
-                print("清理事件循环中的任务...")
+                self.event_loop.call_soon_threadsafe(self.event_loop.stop)
+                if self.loop_thread and self.loop_thread.is_alive():
+                    self.loop_thread.join(timeout=2)
+                self.logger.info("事件循环已停止")
+            except Exception as e:
+                self.logger.error(f"停止事件循环时出错: {e}")
+        
+        if self.mavsdk_server_process:
+            try:
+                self.logger.info("正在停止MAVSDK服务器...")
+                self.mavsdk_server_process.terminate()
                 
-                def cleanup_tasks():
-                    try:
-                        # 获取所有任务
-                        all_tasks = []
-                        try:
-                            all_tasks = [task for task in asyncio.all_tasks(self.data_loop) if not task.done()]
-                        except RuntimeError:
-                            pass
-                        
-                        print(f"找到 {len(all_tasks)} 个待处理任务")
-                        
-                        # 取消所有任务
-                        for task in all_tasks:
-                            if not task.done():
-                                task.cancel()
-                                print(f"已取消任务: {task.get_name() if hasattr(task, 'get_name') else 'unnamed'}")
-                        
-                        # 不要立即停止事件循环，让任务有时间清理
-                        
-                    except Exception as e:
-                        print(f"清理任务时出错: {e}")
-                
-                # 在事件循环中执行清理
+                # 等待进程结束
                 try:
-                    self.data_loop.call_soon_threadsafe(cleanup_tasks)
-                except RuntimeError:
-                    print("事件循环已关闭，跳过任务清理")
-                
-                # 等待任务完成清理
-                import time
-                print("等待任务完成清理...")
-                time.sleep(1.0)
-                
-                # 现在停止事件循环
-                try:
-                    self.data_loop.call_soon_threadsafe(self.data_loop.stop)
-                    print("事件循环停止信号已发送")
-                except RuntimeError:
-                    print("事件循环已关闭")
-                
-                # 等待事件循环停止
-                time.sleep(0.5)
-                
-                # 关闭事件循环
-                try:
-                    if not self.data_loop.is_closed():
-                        self.data_loop.close()
-                        print("事件循环已关闭")
-                except Exception as e:
-                    print(f"关闭事件循环时出错: {e}")
+                    self.mavsdk_server_process.wait(timeout=5)
+                    self.logger.info("MAVSDK服务器已停止")
+                except subprocess.TimeoutExpired:
+                    self.logger.warning("强制终止MAVSDK服务器")
+                    self.mavsdk_server_process.kill()
+                    self.mavsdk_server_process.wait()
                 
             except Exception as e:
-                print(f"清理事件循环时出错: {e}")
-                try:
-                    if not self.data_loop.is_closed():
-                        self.data_loop.close()
-                except:
-                    pass
-        
-        # 最后停止MAVSDK服务器进程
-        if self.mavsdk_server_process is not None:
-            try:
-                print("终止MAVSDK服务器进程...")
-                os.kill(self.mavsdk_server_process.pid, signal.SIGTERM)
-                self.mavsdk_server_process.wait(timeout=2)
-                print("MAVSDK服务器进程已终止")
-            except:
-                try:
-                    print("强制终止MAVSDK服务器进程...")
-                    os.kill(self.mavsdk_server_process.pid, signal.SIGKILL)
-                    print("MAVSDK服务器进程已强制终止")
-                except:
-                    print("无法终止MAVSDK服务器进程")
-            self.mavsdk_server_process = None
-        
-        print("MAVSDK服务器停止完成")
+                self.logger.error(f"停止MAVSDK服务器时出错: {e}")
+            finally:
+                self.mavsdk_server_process = None
     
-    def connect_px4(self) -> bool:
-        """连接到PX4飞控"""
-        connect_thread = threading.Thread(target=self._connect_async)
-        connect_thread.daemon = True
-        connect_thread.start()
-        connect_thread.join(timeout=10)
-        
-        # 连接已在连接线程中完成
+    def connect(self) -> bool:
+        """连接到PX4"""
         if self.connected:
-            print("PX4连接已建立")
+            return True
         
-        return self.connected
-    
-    def _connect_async(self):
-        """异步连接到PX4飞控"""
-        # 创建持续运行的事件循环
-        self.data_loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(self.data_loop)
         try:
-            self.data_loop.run_until_complete(self._connect())
-            # 连接成功后，保持事件循环运行用于控制指令发送
-            if self.connected:
-                print("保持事件循环运行用于控制指令...")
-                # 让事件循环持续运行用于控制指令发送
-                print("开始运行事件循环...")
-                self.data_loop.run_forever()
+            # 启动MAVSDK服务器
+            if not self.start_mavsdk_server():
+                return False
+            
+            # 使用事件循环连接
+            self.event_loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(self.event_loop)
+            
+            try:
+                result = self.event_loop.run_until_complete(self._async_connect())
+                
+                # 启动事件循环在后台线程中运行
+                if result:
+                    def run_event_loop():
+                        try:
+                            self.event_loop.run_forever()
+                        except Exception as e:
+                            self.logger.error(f"事件循环运行错误: {e}")
+                    
+                    self.loop_thread = threading.Thread(target=run_event_loop, daemon=True)
+                    self.loop_thread.start()
+                    self.logger.info("事件循环已在后台线程启动")
+                
+                return result
+            except Exception as e:
+                self.logger.error(f"连接过程中出错: {e}")
+                return False
+                
         except Exception as e:
-            print(f"连接PX4失败: {e}")
-            self.connected = False
-        # 注意：不在finally中关闭事件循环，让它持续运行
+            self.logger.error(f"连接PX4时出错: {e}")
+            return False
     
-    async def _connect(self):
-        """异步连接到PX4飞控"""
-        connection_stream = None
+    async def _async_connect(self):
+        """异步连接到PX4"""
         try:
-            from mavsdk import System
+            self.logger.info(f"正在连接到 {self.connection_url}...")
+            await self.drone.connect(system_address=self.connection_url)
             
-            self.drone = System()
-            await self.drone.connect(f"http://{self.mavsdk_server_address}:{self.mavsdk_server_port}")
-            
-            # 等待连接
-            print("等待连接...")
-            
-            # 使用异步流方式等待连接
+            self.logger.info("等待连接...")
             connection_stream = self.drone.core.connection_state()
             
             # 设置超时
@@ -199,204 +162,152 @@ class PX4Connector:
             
             async for connection_state in connection_stream:
                 if connection_state.is_connected:
-                    print("已连接!")
+                    self.logger.info("已连接!")
                     self.connected = True
                     
                     # 等待飞控数据初始化
-                    print("等待飞控数据初始化...")
-                    await asyncio.sleep(5)  # 增加等待时间
+                    self.logger.info("等待飞控数据初始化...")
+                    await asyncio.sleep(3)  # 减少等待时间
                     
-                    # 验证连接 - 尝试多种数据源
-                    health_stream = None
-                    battery_stream = None
-                    try:
-                        # 尝试获取健康状态
-                        health_stream = self.drone.telemetry.health()
-                        health = await asyncio.wait_for(health_stream.__anext__(), timeout=3.0)
-                        print(f"飞控健康状态获取成功: 陀螺仪={health.is_gyrometer_calibration_ok}")
-                        
-                        # 尝试获取电池信息
-                        try:
-                            battery_stream = self.drone.telemetry.battery()
-                            battery = await asyncio.wait_for(battery_stream.__anext__(), timeout=2.0)
-                            print(f"电池信息获取成功: {battery.voltage_v}V")
-                        except:
-                            print("电池信息获取失败")
-                        finally:
-                            if battery_stream:
-                                try:
-                                    await battery_stream.aclose()
-                                except:
-                                    pass
-                            
-                    except Exception as e:
-                        print(f"飞控数据获取失败: {e}")
-                        print("连接已建立但数据通信可能有问题")
-                    finally:
-                        if health_stream:
-                            try:
-                                await health_stream.aclose()
-                            except:
-                                pass
+                    # 启动飞行模式监听任务
+                    asyncio.create_task(self._monitor_flight_mode())
+                    self.logger.info("飞行模式监听已启动")
                     
                     break
                 
                 # 检查超时
                 if time.time() - start_time > max_wait_time:
-                    print("连接超时")
-                    self.connected = False
-                    break
-                    
-        except ImportError:
-            print("无法导入MAVSDK，请确保已正确安装")
-            self.connected = False
+                    self.logger.error("连接超时")
+                    return False
+            
+            return self.connected
+            
         except Exception as e:
-            print(f"连接PX4时出错: {e}")
-            self.connected = False
-        finally:
-            # 确保清理异步流
-            if connection_stream:
-                try:
-                    await connection_stream.aclose()
-                except:
-                    pass
-    
-    def is_connected(self) -> bool:
-        """检查是否已连接到PX4飞控"""
-        return self.connected
-    
-    def get_drone(self):
-        """获取无人机对象"""
-        return self.drone
-    
-
-    
-
-    
-
-    
-    def send_fixed_wing_attitude_command_sync(self, airspeed, pitch_angle, roll_angle, yaw_rate):
-        """同步发送固定翼姿态控制命令"""
-        if not self.connected or not self.drone or not self.data_loop:
-            print("PX4未连接或事件循环未就绪，无法发送固定翼控制指令")
+            self.logger.error(f"异步连接过程中出错: {e}")
             return False
-        
+    
+    def set_flight_mode_callback(self, callback):
+        """设置飞行模式变化回调函数"""
+        self.flight_mode_callback = callback
+    
+    async def _monitor_flight_mode(self):
+        """监听飞行模式变化"""
         try:
-            # 使用已有的事件循环发送命令
-            future = asyncio.run_coroutine_threadsafe(
-                self._send_fixed_wing_attitude_async(airspeed, pitch_angle, roll_angle, yaw_rate),
-                self.data_loop
-            )
+            async for flight_mode in self.drone.telemetry.flight_mode():
+                if self.current_flight_mode != flight_mode:
+                    old_mode = self.current_flight_mode
+                    self.current_flight_mode = flight_mode
+                    self.logger.info(f"飞行模式变化: {old_mode} -> {flight_mode}")
+                    
+                    # 调用回调函数
+                    if self.flight_mode_callback:
+                        try:
+                            self.flight_mode_callback(flight_mode, old_mode)
+                        except Exception as e:
+                            self.logger.error(f"飞行模式回调函数执行错误: {e}")
+        except Exception as e:
+            self.logger.error(f"飞行模式监听错误: {e}")
+    
+    def _run_async_command(self, coro):
+        """在现有事件循环中运行异步命令"""
+        try:
+            if not self.event_loop or self.event_loop.is_closed():
+                self.logger.error("事件循环不可用")
+                return False
+            
+            # 检查事件循环是否正在运行
+            if not self.event_loop.is_running():
+                self.logger.error("事件循环未运行")
+                return False
+            
+            # 创建Future对象
+            future = asyncio.run_coroutine_threadsafe(coro, self.event_loop)
+            
             # 等待结果，设置超时
             result = future.result(timeout=3.0)
             return result
+        except asyncio.TimeoutError:
+            self.logger.error("异步命令执行超时")
+            return False
         except Exception as e:
-            print(f"发送固定翼姿态命令失败: {e}")
+            self.logger.error(f"执行异步命令时出错: {type(e).__name__}: {e}")
+            self.logger.error(f"详细错误信息: {traceback.format_exc()}")
             return False
     
-
-    
-    async def _send_fixed_wing_attitude_async(self, airspeed, pitch_angle, roll_angle, yaw_rate):
-        """异步发送固定翼姿态控制命令"""
+    def send_attitude_command_sync(self, roll_angle: float, pitch_angle: float, yaw_angle: float, thrust: float) -> bool:
+        """同步发送姿态角控制命令"""
+        if not self.connected:
+            return False
+        
         try:
-            from mavsdk.offboard import AttitudeRate
-            import math
-            
             # 应用限制
-            airspeed_limited = max(min(airspeed, 30.0), 8.0)  # 固定翼最小8m/s，最大30m/s
-            pitch_limited = max(min(pitch_angle, 30.0), -30.0)  # 俯仰角限制±30度
-            roll_limited = max(min(roll_angle, 45.0), -45.0)   # 滚转角限制±45度
-            yaw_rate_limited = max(min(yaw_rate, 30.0), -30.0) # 偏航率限制±30度/秒
+            roll_angle_limited = max(min(roll_angle, self.max_roll_rate), -self.max_roll_rate)  # 复用max_roll_rate作为角度限制
+            pitch_angle_limited = max(min(pitch_angle, self.max_pitch_rate), -self.max_pitch_rate)  # 复用max_pitch_rate作为角度限制
+            yaw_angle_limited = yaw_angle  # 偏航角通常不限制
+            thrust_limited = max(min(thrust, 1.0), 0.0)               # 推力限制0-1
             
             # 将角度转换为弧度
-            pitch_rad = pitch_limited * math.pi / 180.0
-            roll_rad = roll_limited * math.pi / 180.0
-            yaw_rate_rad = yaw_rate_limited * math.pi / 180.0
+            roll_angle_rad = roll_angle_limited * math.pi / 180.0
+            pitch_angle_rad = pitch_angle_limited * math.pi / 180.0
+            yaw_angle_rad = yaw_angle_limited * math.pi / 180.0
             
-            # 检查并启动Offboard模式
-            if not await self._ensure_offboard_mode():
-                print("无法确保Offboard模式，跳过固定翼命令发送")
-                return False
-            
-            # 发送姿态控制命令
-            try:
-                # 对于固定翼，我们使用姿态角速率控制
-                # 这里简化处理：将俯仰角转换为俯仰角速率
-                pitch_rate = pitch_limited * 0.5  # 简单的比例控制
-                pitch_rate_rad = pitch_rate * math.pi / 180.0
-                
-                # 将横滚角转换为横滚角速率
-                roll_rate = roll_limited * 0.3  # 横滚角转换为角速率
-                roll_rate_rad = roll_rate * math.pi / 180.0
-                
-                # 创建AttitudeRate对象，使用位置参数: roll_rad_s, pitch_rad_s, yaw_rad_s, thrust_value
-                attitude_rate = AttitudeRate(
-                    roll_rate_rad,      # roll_rad_s
-                    pitch_rate_rad,     # pitch_rad_s
-                    yaw_rate_rad,       # yaw_rad_s
-                    0.6                 # thrust_value (60%推力)
-                )
-                
-                await self.drone.offboard.set_attitude_rate(attitude_rate)
-                print(f"✅ 固定翼姿态命令发送成功: roll_rate={roll_rate:.2f}°/s, pitch_rate={pitch_rate:.2f}°/s, yaw_rate={yaw_rate_limited:.2f}°/s, thrust=60%")
-                return True
-                
-            except Exception as cmd_error:
-                print(f"❌ 固定翼姿态命令发送失败: {cmd_error}")
-                return False
-            
+            return self._run_async_command(
+                self._send_attitude_command_async(roll_angle_rad, pitch_angle_rad, yaw_angle_rad, thrust_limited)
+            )
         except Exception as e:
-            print(f"异步发送固定翼姿态命令失败: {e}")
+            self.logger.error(f"发送姿态角命令时出错: {e}")
             return False
     
-    async def _ensure_offboard_mode(self):
-        """确保Offboard模式已启动"""
+    async def _send_attitude_command_async(self, roll_angle_rad: float, pitch_angle_rad: float, yaw_angle_rad: float, thrust: float) -> bool:
+        """异步发送姿态角控制命令"""
         try:
-            # 检查当前飞行模式，如果是LAND模式则拒绝发送控制命令
-            try:
-                flight_mode_stream = self.drone.telemetry.flight_mode()
-                current_mode = await asyncio.wait_for(flight_mode_stream.__anext__(), timeout=1.0)
-                await flight_mode_stream.aclose()
-                
-                mode_str = str(current_mode).upper()
-                if "RTL" in mode_str or "RETURN" in mode_str:
-                    print("⚠️ 飞机处于返航模式，拒绝发送控制命令")
-                    return False
-                    
-            except Exception as e:
-                print(f"检查飞行模式失败: {e}")
-        
-        # 如果已经启动过，直接返回
-        if self.offboard_started:
+            # 确保Offboard模式
+            self.logger.debug(f"检查Offboard模式状态: offboard_started={self.offboard_started}")
+            if not await self._ensure_offboard_mode():
+                self.logger.error("无法确保Offboard模式")
+                return False
+            
+            # 直接使用计算出的姿态角
+            self.logger.info(f"🎯 发送姿态角: roll={roll_angle_rad:.3f}rad({roll_angle_rad*180/3.14159:.1f}°), pitch={pitch_angle_rad:.3f}rad({pitch_angle_rad*180/3.14159:.1f}°), yaw={yaw_angle_rad:.3f}rad({yaw_angle_rad*180/3.14159:.1f}°), thrust={thrust:.2f}")
+            
+            attitude_cmd = Attitude(roll_angle_rad, pitch_angle_rad, yaw_angle_rad, thrust)
+            await self.drone.offboard.set_attitude(attitude_cmd)
+            
+            self.logger.info("✅ 姿态角命令已发送到PX4")
             return True
             
-        try:
-            from mavsdk.offboard import AttitudeRate
-            
-            # 尝试启动Offboard模式
-            try:
-                # 发送初始姿态率设定点（固定翼用姿态率控制）
-                await self.drone.offboard.set_attitude_rate(
-                    AttitudeRate(0.0, 0.0, 0.0, 0.0)
-                )
-                
-                # 启动Offboard模式
-                await self.drone.offboard.start()
-                print("Offboard模式启动成功")
-                self.offboard_started = True
-                return True
-                
-            except Exception as offboard_error:
-                error_msg = str(offboard_error)
-                if "already" in error_msg.lower():
-                    print(f"Offboard已启动: {offboard_error}")
-                    self.offboard_started = True
-                    return True
-                else:
-                    print(f"Offboard启动失败: {offboard_error}")
-                    return False
-            
         except Exception as e:
-            print(f"启动Offboard模式失败: {e}")
+            self.logger.error(f"异步发送姿态角命令时出错: {e}")
             return False
     
+    async def _ensure_offboard_mode(self) -> bool:
+        """确保飞机处于Offboard模式"""
+        try:
+            if self.offboard_started:
+                return True
+            
+            # 检查飞机是否解锁
+            async for is_armed in self.drone.telemetry.armed():
+                if not is_armed:
+                    self.logger.info("飞机未解锁，正在解锁...")
+                    await self.drone.action.arm()
+                    self.logger.info("✅ 飞机已解锁")
+                break
+            
+            # 必须先发送setpoint，然后才能启动Offboard模式
+            self.logger.info("发送初始setpoint...")
+            await self.drone.offboard.set_attitude(
+                Attitude(0.0, 0.0, 0.0, 0.3)
+            )
+            
+            # 启动Offboard模式
+            self.logger.info("启动Offboard模式...")
+            await self.drone.offboard.start()
+            
+            self.offboard_started = True
+            self.logger.info("✅ Offboard模式已启动")
+            return True
+            
+        except Exception as e:
+            self.logger.error(f"启动Offboard模式时出错: {e}")
+            return False
