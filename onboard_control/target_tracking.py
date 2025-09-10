@@ -29,15 +29,15 @@ class TargetTracker:
         normalized_x = max(-1.0, min(1.0, (target_x - self.center_x) / self.center_x))
         normalized_y = max(-1.0, min(1.0, (target_y - self.center_y) / self.center_y))
         
-        # 固定翼飞机姿态角控制逻辑
-        # 1. 横滚角：目标在左右时调整横滚角进行转弯
-        roll_angle = -normalized_x * self.max_roll_angle * self.roll_rate_gain  # 负号因为左转需要左横滚
+        # V尾+副翼固定翼飞机姿态角控制逻辑
+        # 1. 横滚角：副翼主要用于横滚稳定，小幅辅助转向
+        roll_angle = -normalized_x * self.max_roll_angle * self.roll_rate_gain * 0.3  # 降低副翼作用，仅辅助
         
-        # 2. 俯仰角：目标在上下时调整俯仰角控制爬升/下降  
+        # 2. 俯仰角：目标在上下时通过V尾控制俯仰  
         pitch_angle = -normalized_y * self.max_pitch_rate * self.pitch_rate_gain  # 负号因为图像坐标系
         
-        # 3. 偏航角：固定翼飞机目标跟踪通常不使用偏航控制
-        yaw_angle = 0.0  # 固定翼主要靠横滚角转弯
+        # 3. 偏航角：V尾主要转向方式，目标左右偏移时控制偏航
+        yaw_angle = -normalized_x * self.max_yaw_rate * self.yaw_rate_gain  # V尾差动控制偏航转向
         
         # 返回姿态角参数：roll_angle, pitch_angle, yaw_angle, thrust
         return roll_angle, pitch_angle, yaw_angle, self.thrust

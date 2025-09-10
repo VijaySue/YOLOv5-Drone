@@ -8,7 +8,7 @@ DEFAULT_CONFIG = {
     # PX4连接 (仅支持Linux串口)
     'mavsdk_server_address': 'localhost',
     'mavsdk_server_port': 50051,
-    'connection_url_serial_linux': 'serial:///dev/ttyACM0:9600',
+    'connection_url_serial_linux': 'serial:///dev/ttyACM0:115200',
     
     # 目标跟踪
     'image_width': 1920,
@@ -41,7 +41,7 @@ DEFAULT_CONFIG = {
     
     # 系统配置
     'debug': False,
-    'control_loop_frequency': 50.0,  # 控制循环频率 Hz (0.02s = 50Hz)
+    'control_loop_frequency': 5.0,   # 控制循环频率 Hz (降低到5Hz) (0.02s = 50Hz)
     'detection_check_interval': 10.0,  # 检测状态检查间隔 秒
     'emergency_thrust': 0.6,  # 紧急情况下的推力值
 }

@@ -21,7 +21,6 @@ class PX4Connector:
         self.connected = False
         self.mavsdk_server_process = None
         self.connection_url = 'udp://:14540'  # 默认值，将被set_connection_url覆盖
-        self.offboard_started = False
         self.logger = logging.getLogger(__name__)
         self.event_loop = None  # 保存事件循环引用
         self.loop_thread = None  # 保存事件循环线程引用
@@ -197,7 +196,8 @@ class PX4Connector:
                 if self.current_flight_mode != flight_mode:
                     old_mode = self.current_flight_mode
                     self.current_flight_mode = flight_mode
-                    self.logger.info(f"飞行模式变化: {old_mode} -> {flight_mode}")
+                    
+
                     
                     # 调用回调函数
                     if self.flight_mode_callback:
@@ -262,7 +262,7 @@ class PX4Connector:
         """异步发送姿态角控制命令"""
         try:
             # 确保Offboard模式
-            self.logger.debug(f"检查Offboard模式状态: offboard_started={self.offboard_started}")
+            self.logger.debug(f"检查当前飞行模式: {self.current_flight_mode}")
             if not await self._ensure_offboard_mode():
                 self.logger.error("无法确保Offboard模式")
                 return False
@@ -283,8 +283,14 @@ class PX4Connector:
     async def _ensure_offboard_mode(self) -> bool:
         """确保飞机处于Offboard模式"""
         try:
-            if self.offboard_started:
+            self.logger.info(f"🔍 _ensure_offboard_mode被调用，当前飞行模式: {self.current_flight_mode}")
+            
+            # 直接检查当前飞行模式
+            if self.current_flight_mode == "OFFBOARD":
+                self.logger.info("✅ 已经是OFFBOARD模式，直接返回")
                 return True
+            
+            self.logger.info(f"🔄 当前模式: {self.current_flight_mode}，需要切换到OFFBOARD模式")
             
             # 检查飞机是否解锁
             async for is_armed in self.drone.telemetry.armed():
@@ -304,7 +310,6 @@ class PX4Connector:
             self.logger.info("启动Offboard模式...")
             await self.drone.offboard.start()
             
-            self.offboard_started = True
             self.logger.info("✅ Offboard模式已启动")
             return True
             

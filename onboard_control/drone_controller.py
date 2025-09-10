@@ -47,6 +47,9 @@ class DroneController(Node):
         self.detection_msg_count = 0
         self.target_classes = self.config['target_classes']
         self.target_selection = self.config['target_selection']
+        
+        # 当前选中的目标
+        self.current_target = None
 
         # 订阅目标检测话题
         self.detection_topic = self.config.get('detection_topic', '/hobot_dnn_detection')
@@ -130,29 +133,11 @@ class DroneController(Node):
             
             self.get_logger().info(f"选中目标: x={selected_target['x']}, y={selected_target['y']}, 类型={selected_target['class_id']}")
             
-            # 计算控制命令
-            roll_angle, pitch_angle, yaw_angle, thrust = self.tracker.calculate_control_command(
-                selected_target['x'], selected_target['y']
-            )
-            
-            # 发送控制命令（只有RETURN_TO_LAUNCH模式不发送）
-            if self.is_rtl_mode:
-                self.get_logger().debug("RETURN_TO_LAUNCH模式激活，跳过控制命令发送")
-                return
-                
-            if self.px4_connected:
-                self.get_logger().debug(f"准备发送控制命令，当前飞行模式: {self.current_flight_mode}")
-                success = self.px4_connector.send_attitude_command_sync(
-                    roll_angle, pitch_angle, yaw_angle, thrust
-                )
-                if success:
-                    self.get_logger().info(f"✅ 姿态角命令已发送: roll={roll_angle:.1f}°, pitch={pitch_angle:.1f}°, yaw={yaw_angle:.1f}°, thrust={thrust:.2f}")
-                else:
-                    self.get_logger().warn("❌ 控制命令发送失败")
-            else:
-                self.get_logger().warn("PX4未连接，无法发送控制命令")
+            # 保存当前目标，由控制循环处理
+            self.current_target = selected_target
         else:
-            self.get_logger().debug("未检测到有效目标，跳过控制命令")
+            self.get_logger().debug("未检测到有效目标")
+            self.current_target = None
 
     def control_loop(self):
         """控制循环"""
@@ -163,6 +148,28 @@ class DroneController(Node):
                 self.get_logger().info("✅ PX4连接成功")
             else:
                 self.get_logger().debug("等待PX4连接...")
+                return
+        
+        # 处理目标跟踪控制
+        if self.current_target is not None:
+            # 检查是否在RETURN_TO_LAUNCH模式
+            if self.is_rtl_mode:
+                self.get_logger().debug("RETURN_TO_LAUNCH模式激活，跳过控制命令发送")
+                return
+            
+            # 计算控制命令
+            roll_angle, pitch_angle, yaw_angle, thrust = self.tracker.calculate_control_command(
+                self.current_target['x'], self.current_target['y']
+            )
+            
+            # 发送控制命令（send_attitude_command_sync内部会自动确保OFFBOARD模式）
+            success = self.px4_connector.send_attitude_command_sync(
+                roll_angle, pitch_angle, yaw_angle, thrust
+            )
+            if success:
+                self.get_logger().info(f"✅ 姿态角命令已发送: roll={roll_angle:.1f}°, pitch={pitch_angle:.1f}°, yaw={yaw_angle:.1f}°, thrust={thrust:.2f}")
+            else:
+                self.get_logger().warn("❌ 控制命令发送失败")
 
     def check_detection_status(self):
         """检查检测状态"""
