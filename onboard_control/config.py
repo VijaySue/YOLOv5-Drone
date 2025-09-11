@@ -22,7 +22,7 @@ DEFAULT_CONFIG = {
     'camera_position': 'bottom',      # 相机安装位置描述 ('bottom', 'front', 'nose')
     
     # 固定翼飞机控制配置
-    'target_classes': ['person', 'pedestrian', 'car', 'bicycle', 'motorcycle', 'bus', 'truck', 'animal'],
+    'target_classes': ['cell phone'],
     
     # 固定翼角速度参数
     'max_yaw_rate': 30.0,  # 最大偏航角速度 度/秒
@@ -36,7 +36,7 @@ DEFAULT_CONFIG = {
     'roll_rate_gain': 1.0,            # 横滚角速度增益
     'pitch_rate_gain': 1.0,           # 俯仰角速度增益
     'yaw_rate_gain': 1.0,             # 偏航角速度增益
-    'default_thrust': 0.1,           # 默认推力 (0-1)
+    'default_thrust': 1,           # 默认推力 (0-1)
     
     # 目标选择策略
     'target_selection': 'nearest',  # 'nearest', 'largest', 'center', 'confidence'
@@ -46,9 +46,9 @@ DEFAULT_CONFIG = {
     
     # 系统配置
     'debug': False,
-    'control_loop_frequency': 50.0,  # 控制循环频率 Hz (提高到50Hz) (0.02s = 50Hz)
-    'detection_check_interval': 10.0,  # 检测状态检查间隔 秒
-    'emergency_thrust': 0.6,  # 紧急情况下的推力值
+    'control_loop_frequency': 10.0,  # 控制循环频率 Hz (降低到10Hz避免延迟) (0.1s = 10Hz)
+    'detection_check_interval': 5.0,  # 检测状态检查间隔 秒
+    'emergency_thrust': 1.0,  # 紧急情况下的推力值
 }
 
 # 系统配置 - 创建独立的配置副本

@@ -2,9 +2,21 @@
 
 import rclpy
 import logging
+import signal
+import sys
 from config import load_config
 from px4_connector import PX4Connector
-from drone_controller import DroneController
+from drone_system import DroneController
+
+def signal_handler(signum, frame, controller=None):
+    """信号处理函数"""
+    logging.info(f"收到信号 {signum}，正在关闭系统...")
+    if controller:
+        controller.shutdown()
+        controller.destroy_node()
+    if rclpy.ok():
+        rclpy.shutdown()
+    sys.exit(0)
 
 def main():
     """启动无人机控制系统"""
@@ -12,26 +24,58 @@ def main():
     
     # 配置日志
     log_level = logging.DEBUG if config.get('debug', False) else logging.INFO
-    logging.basicConfig(level=log_level, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
+    logging.basicConfig(
+        level=log_level, 
+        format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
+    )
     
+    logging.info("启动无人机控制系统...")
+    
+    # 创建PX4连接器
     px4 = PX4Connector(config)
     
     # 设置串口连接URL (仅支持Linux)
     device = '/dev/ttyACM0'
     px4.set_connection_url('serial', device)
     
+    controller = None
+    
     try:
+        # 初始化ROS2
         rclpy.init()
+        
+        # 创建控制器
         controller = DroneController(config, px4)
+        
+        # 设置信号处理
+        signal.signal(signal.SIGINT, lambda s, f: signal_handler(s, f, controller))
+        signal.signal(signal.SIGTERM, lambda s, f: signal_handler(s, f, controller))
+        
+        logging.info("系统启动完成，开始运行...")
+        
+        # 运行主循环
         rclpy.spin(controller)
+        
     except KeyboardInterrupt:
         logging.info("用户中断，正在关闭系统...")
+    except Exception as e:
+        logging.error(f"系统运行出错: {e}")
     finally:
-        if 'controller' in locals():
-            controller.shutdown()
-            controller.destroy_node()
+        # 清理资源
+        if controller:
+            try:
+                controller.shutdown()
+                controller.destroy_node()
+            except Exception as e:
+                logging.error(f"关闭控制器时出错: {e}")
+        
         if rclpy.ok():
-            rclpy.shutdown()
+            try:
+                rclpy.shutdown()
+            except Exception as e:
+                logging.error(f"关闭ROS2时出错: {e}")
+        
+        logging.info("系统已关闭")
 
 if __name__ == "__main__":
     main()

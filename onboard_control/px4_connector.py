@@ -10,7 +10,7 @@ import threading
 import traceback
 from typing import Dict, Any
 from mavsdk import System
-from mavsdk.offboard import AttitudeRate, Attitude
+from mavsdk.offboard import AttitudeRate
 
 class PX4Connector:
     """PX4连接器类"""
