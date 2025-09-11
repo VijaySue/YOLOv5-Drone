@@ -35,8 +35,8 @@ class TargetTracker:
     def calculate_control_command(self, target_x, target_y):
         """计算标准固定翼飞机角速度控制命令（横滚转向），考虑相机安装角度"""
         # 计算目标偏离中心的像素距离
-        error_x = target_x - self.center_x  # 水平偏差（像素）
-        error_y = target_y - self.center_y  # 垂直偏差（像素）
+        error_x = target_x - self.center_x  # 水平偏差（像素，右为正）
+        error_y = target_y - self.center_y  # 垂直偏差（像素，下为正）
         
         # 将像素偏差转换为相机坐标系下的角度偏差
         angle_error_x = (error_x / (self.image_width / 2)) * (self.camera_fov_horizontal / 2)
@@ -66,8 +66,8 @@ class TargetTracker:
         roll_rate = transformed_roll_error * self.roll_rate_gain
         
         # 2. 俯仰角速度：升降舵控制俯仰
-        # 目标在图像下方（error_y > 0）时，向下俯仰（正pitch_rate）
-        # 但考虑到相机可能倒装或安装方向，需要根据实际情况调整符号
+        # 目标在图像下方（error_y > 0）时，需要向下俯仰来让目标回到中心
+        # 注意：具体符号需要根据相机安装方向和坐标系调整
         pitch_rate = transformed_pitch_error * self.pitch_rate_gain
         
         # 3. 偏航角速度：方向舵辅助协调转弯，保持为0

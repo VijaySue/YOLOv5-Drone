@@ -6,9 +6,7 @@ import json
 # 默认配置
 DEFAULT_CONFIG = {
     # PX4连接 (仅支持Linux串口)
-    'mavsdk_server_address': 'localhost',
-    'mavsdk_server_port': 50051,
-    'connection_url_serial_linux': 'serial:///dev/ttyACM0:115200',
+    'connection_url_serial_linux': 'serial:///dev/ttyACM0:921600',  # 提升波特率到921600 (8倍提升)
     
     # 目标跟踪
     'image_width': 1920,
@@ -19,15 +17,9 @@ DEFAULT_CONFIG = {
     'camera_fov_horizontal': 62.0,    # 相机水平视场角 (度) - 基于对角线77°和4:3比例计算
     'camera_fov_vertical': 49.0,      # 相机垂直视场角 (度) - 基于对角线77°和4:3比例计算
     'camera_tilt_angle': 0.0,         # 相机俯仰安装角度 (度，正值为向下倾斜，如底部安装向下30度)
-    'camera_position': 'bottom',      # 相机安装位置描述 ('bottom', 'front', 'nose')
     
     # 固定翼飞机控制配置
     'target_classes': ['cell phone'],
-    
-    # 固定翼角速度参数
-    'max_yaw_rate': 30.0,  # 最大偏航角速度 度/秒
-    'max_pitch_rate': 25.0,  # 最大俯仰角速度 度/秒
-    'max_roll_rate': 45.0,  # 最大横滚角速度 度/秒
     
     # 目标跟踪角速度控制参数
     'tracking_max_roll_rate': 45.0,   # 跟踪时最大横滚角速度 度/秒
@@ -36,7 +28,7 @@ DEFAULT_CONFIG = {
     'roll_rate_gain': 1.0,            # 横滚角速度增益
     'pitch_rate_gain': 1.0,           # 俯仰角速度增益
     'yaw_rate_gain': 1.0,             # 偏航角速度增益
-    'default_thrust': 1,           # 默认推力 (0-1)
+    'default_thrust': 1.0,         # 默认推力 (0-1)
     
     # 目标选择策略
     'target_selection': 'nearest',  # 'nearest', 'largest', 'center', 'confidence'
@@ -46,8 +38,7 @@ DEFAULT_CONFIG = {
     
     # 系统配置
     'debug': False,
-    'control_loop_frequency': 10.0,  # 控制循环频率 Hz (降低到10Hz避免延迟) (0.1s = 10Hz)
-    'detection_check_interval': 5.0,  # 检测状态检查间隔 秒
+    'control_loop_frequency': 20.0,  # 控制循环频率 Hz (提升到20Hz，使用非阻塞发送) (0.05s = 20Hz)
     'emergency_thrust': 1.0,  # 紧急情况下的推力值
 }
 

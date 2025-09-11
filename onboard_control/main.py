@@ -8,15 +8,17 @@ from config import load_config
 from px4_connector import PX4Connector
 from drone_system import DroneController
 
-def signal_handler(signum, frame, controller=None):
-    """信号处理函数"""
-    logging.info(f"收到信号 {signum}，正在关闭系统...")
-    if controller:
-        controller.shutdown()
-        controller.destroy_node()
-    if rclpy.ok():
-        rclpy.shutdown()
-    sys.exit(0)
+def create_signal_handler(controller):
+    """创建信号处理函数"""
+    def signal_handler(signum, frame):
+        logging.info(f"收到信号 {signum}，正在关闭系统...")
+        if controller:
+            controller.shutdown()
+            controller.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
+        sys.exit(0)
+    return signal_handler
 
 def main():
     """启动无人机控制系统"""
@@ -34,9 +36,9 @@ def main():
     # 创建PX4连接器
     px4 = PX4Connector(config)
     
-    # 设置串口连接URL (仅支持Linux)
-    device = '/dev/ttyACM0'
-    px4.set_connection_url('serial', device)
+    # 设置串口连接URL (使用配置文件中的高波特率)
+    connection_url = config['connection_url_serial_linux']
+    px4.set_connection_url_direct(connection_url)
     
     controller = None
     
@@ -48,8 +50,9 @@ def main():
         controller = DroneController(config, px4)
         
         # 设置信号处理
-        signal.signal(signal.SIGINT, lambda s, f: signal_handler(s, f, controller))
-        signal.signal(signal.SIGTERM, lambda s, f: signal_handler(s, f, controller))
+        handler = create_signal_handler(controller)
+        signal.signal(signal.SIGINT, handler)
+        signal.signal(signal.SIGTERM, handler)
         
         logging.info("系统启动完成，开始运行...")
         

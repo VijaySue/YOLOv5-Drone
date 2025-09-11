@@ -45,20 +45,10 @@ class DroneController(Node):
         # 创建控制循环定时器
         control_interval = 1.0 / self.config['control_loop_frequency']
         self.control_timer = self.create_timer(control_interval, self.control_manager.execute_control_loop)
-
-        # 创建检测状态检查定时器（降低频率）
-        self.detection_check_timer = self.create_timer(
-            self.config['detection_check_interval'], 
-            self.check_detection_status
-        )
         
         self.get_logger().info("无人机控制器初始化完成")
 
-    def check_detection_status(self):
-        """检查检测状态"""
-        stats = self.detection_handler.get_detection_stats()
-        if stats['target_lost']:
-            self.get_logger().warn(f"⚠️ 目标丢失 {stats['time_since_last_detection']:.1f}s")
+
 
     def shutdown(self):
         """关闭控制器"""

@@ -91,7 +91,7 @@ class DetectionHandler:
             包含检测统计的字典
         """
         current_time = time.time()
-        time_since_last = current_time - self.last_detection_time if self.last_detection_time > 0 else 0
+        time_since_last = current_time - self.last_detection_time
         
         return {
             'time_since_last_detection': time_since_last,
