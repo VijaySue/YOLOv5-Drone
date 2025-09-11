@@ -234,32 +234,27 @@ class PX4Connector:
             self.logger.error(f"详细错误信息: {traceback.format_exc()}")
             return False
     
-    def send_attitude_command_sync(self, roll_angle: float, pitch_angle: float, yaw_angle: float, thrust: float) -> bool:
-        """同步发送姿态角控制命令"""
+    def send_attitude_rate_command_sync(self, roll_rate: float, pitch_rate: float, yaw_rate: float, thrust: float) -> bool:
+        """同步发送角速度控制命令"""
         if not self.connected:
             return False
         
         try:
             # 应用限制
-            roll_angle_limited = max(min(roll_angle, self.max_roll_rate), -self.max_roll_rate)  # 复用max_roll_rate作为角度限制
-            pitch_angle_limited = max(min(pitch_angle, self.max_pitch_rate), -self.max_pitch_rate)  # 复用max_pitch_rate作为角度限制
-            yaw_angle_limited = yaw_angle  # 偏航角通常不限制
-            thrust_limited = max(min(thrust, 1.0), 0.0)               # 推力限制0-1
-            
-            # 将角度转换为弧度
-            roll_angle_rad = roll_angle_limited * math.pi / 180.0
-            pitch_angle_rad = pitch_angle_limited * math.pi / 180.0
-            yaw_angle_rad = yaw_angle_limited * math.pi / 180.0
+            roll_rate_limited = max(min(roll_rate, self.max_roll_rate), -self.max_roll_rate)
+            pitch_rate_limited = max(min(pitch_rate, self.max_pitch_rate), -self.max_pitch_rate)
+            yaw_rate_limited = max(min(yaw_rate, self.max_yaw_rate), -self.max_yaw_rate)
+            thrust_limited = max(min(thrust, 1.0), 0.0)
             
             return self._run_async_command(
-                self._send_attitude_command_async(roll_angle_rad, pitch_angle_rad, yaw_angle_rad, thrust_limited)
+                self._send_attitude_rate_command_async(roll_rate_limited, pitch_rate_limited, yaw_rate_limited, thrust_limited)
             )
         except Exception as e:
-            self.logger.error(f"发送姿态角命令时出错: {e}")
+            self.logger.error(f"发送角速度命令时出错: {e}")
             return False
     
-    async def _send_attitude_command_async(self, roll_angle_rad: float, pitch_angle_rad: float, yaw_angle_rad: float, thrust: float) -> bool:
-        """异步发送姿态角控制命令"""
+    async def _send_attitude_rate_command_async(self, roll_rate: float, pitch_rate: float, yaw_rate: float, thrust: float) -> bool:
+        """异步发送角速度控制命令"""
         try:
             # 确保Offboard模式
             self.logger.debug(f"检查当前飞行模式: {self.current_flight_mode}")
@@ -267,17 +262,17 @@ class PX4Connector:
                 self.logger.error("无法确保Offboard模式")
                 return False
             
-            # 直接使用计算出的姿态角
-            self.logger.info(f"🎯 发送姿态角: roll={roll_angle_rad:.3f}rad({roll_angle_rad*180/3.14159:.1f}°), pitch={pitch_angle_rad:.3f}rad({pitch_angle_rad*180/3.14159:.1f}°), yaw={yaw_angle_rad:.3f}rad({yaw_angle_rad*180/3.14159:.1f}°), thrust={thrust:.2f}")
+            # 发送角速度命令
+            self.logger.info(f"🎯 发送角速度: roll={roll_rate:.1f}°/s, pitch={pitch_rate:.1f}°/s, yaw={yaw_rate:.1f}°/s, thrust={thrust:.2f}")
             
-            attitude_cmd = Attitude(roll_angle_rad, pitch_angle_rad, yaw_angle_rad, thrust)
-            await self.drone.offboard.set_attitude(attitude_cmd)
+            attitude_rate_cmd = AttitudeRate(roll_rate, pitch_rate, yaw_rate, thrust)
+            await self.drone.offboard.set_attitude_rate(attitude_rate_cmd)
             
-            self.logger.info("✅ 姿态角命令已发送到PX4")
+            self.logger.info("✅ 角速度命令已发送到PX4")
             return True
             
         except Exception as e:
-            self.logger.error(f"异步发送姿态角命令时出错: {e}")
+            self.logger.error(f"异步发送角速度命令时出错: {e}")
             return False
     
     async def _ensure_offboard_mode(self) -> bool:
@@ -302,8 +297,8 @@ class PX4Connector:
             
             # 必须先发送setpoint，然后才能启动Offboard模式
             self.logger.info("发送初始setpoint...")
-            await self.drone.offboard.set_attitude(
-                Attitude(0.0, 0.0, 0.0, 0.3)
+            await self.drone.offboard.set_attitude_rate(
+                AttitudeRate(0.0, 0.0, 0.0, 0.3)
             )
             
             # 启动Offboard模式

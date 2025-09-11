@@ -33,13 +33,16 @@ class DroneController(Node):
         self.tracker = TargetTracker(
             image_width=self.config['image_width'],
             image_height=self.config['image_height'],
-            max_roll_angle=self.config['tracking_max_roll_angle'],
+            max_roll_rate=self.config['tracking_max_roll_rate'],
             max_pitch_rate=self.config['tracking_max_pitch_rate'],
             max_yaw_rate=self.config['tracking_max_yaw_rate'],
             roll_rate_gain=self.config['roll_rate_gain'],
             pitch_rate_gain=self.config['pitch_rate_gain'],
             yaw_rate_gain=self.config['yaw_rate_gain'],
-            thrust=self.config['default_thrust']
+            thrust=self.config['default_thrust'],
+            camera_fov_horizontal=self.config['camera_fov_horizontal'],
+            camera_fov_vertical=self.config['camera_fov_vertical'],
+            camera_tilt_angle=self.config['camera_tilt_angle']
         )
         
         # 目标检测相关变量
@@ -158,16 +161,16 @@ class DroneController(Node):
                 return
             
             # 计算控制命令
-            roll_angle, pitch_angle, yaw_angle, thrust = self.tracker.calculate_control_command(
+            roll_rate, pitch_rate, yaw_rate, thrust = self.tracker.calculate_control_command(
                 self.current_target['x'], self.current_target['y']
             )
             
-            # 发送控制命令（send_attitude_command_sync内部会自动确保OFFBOARD模式）
-            success = self.px4_connector.send_attitude_command_sync(
-                roll_angle, pitch_angle, yaw_angle, thrust
+            # 发送控制命令（send_attitude_rate_command_sync内部会自动确保OFFBOARD模式）
+            success = self.px4_connector.send_attitude_rate_command_sync(
+                roll_rate, pitch_rate, yaw_rate, thrust
             )
             if success:
-                self.get_logger().info(f"✅ 姿态角命令已发送: roll={roll_angle:.1f}°, pitch={pitch_angle:.1f}°, yaw={yaw_angle:.1f}°, thrust={thrust:.2f}")
+                self.get_logger().info(f"✅ 角速度命令已发送: roll={roll_rate:.1f}°/s, pitch={pitch_rate:.1f}°/s, yaw={yaw_rate:.1f}°/s, thrust={thrust:.2f}")
             else:
                 self.get_logger().warn("❌ 控制命令发送失败")
 

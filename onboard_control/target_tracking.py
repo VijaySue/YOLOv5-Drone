@@ -1,11 +1,15 @@
 """目标跟踪模块 - 负责计算目标位置和控制命令"""
 
+import math
+
 class TargetTracker:
     """目标跟踪和脱靶量计算类"""
 
     def __init__(self, image_width: int = 640, image_height: int = 360, 
-                 max_roll_angle: float = 25.0, max_pitch_rate: float = 15.0, max_yaw_rate: float = 10.0,
-                 roll_rate_gain: float = 2.0, pitch_rate_gain: float = 1.5, yaw_rate_gain: float = 1.0, thrust: float = 0.7):
+                 max_roll_rate: float = 25.0, max_pitch_rate: float = 15.0, max_yaw_rate: float = 10.0,
+                 roll_rate_gain: float = 2.0, pitch_rate_gain: float = 1.5, yaw_rate_gain: float = 1.0, thrust: float = 0.7,
+                 camera_fov_horizontal: float = 60.0, camera_fov_vertical: float = 45.0,
+                 camera_tilt_angle: float = 0.0):
         """初始化目标跟踪器"""
         self.image_width = image_width
         self.image_height = image_height
@@ -14,30 +18,63 @@ class TargetTracker:
         self.center_x = image_width / 2
         self.center_y = image_height / 2
         
-        # 控制参数
-        self.max_roll_angle = max_roll_angle
+        # 角速度控制参数
+        self.max_roll_rate = max_roll_rate
         self.max_pitch_rate = max_pitch_rate
         self.max_yaw_rate = max_yaw_rate
         self.roll_rate_gain = roll_rate_gain
         self.pitch_rate_gain = pitch_rate_gain
         self.yaw_rate_gain = yaw_rate_gain
         self.thrust = thrust
+        
+        # 相机参数
+        self.camera_fov_horizontal = camera_fov_horizontal
+        self.camera_fov_vertical = camera_fov_vertical
+        self.camera_tilt_angle = camera_tilt_angle  # 俯仰安装角度（向下为正）
 
     def calculate_control_command(self, target_x, target_y):
-        """计算固定翼飞机姿态角控制命令"""
-        # 计算归一化偏移量 [-1, 1]
-        normalized_x = max(-1.0, min(1.0, (target_x - self.center_x) / self.center_x))
-        normalized_y = max(-1.0, min(1.0, (target_y - self.center_y) / self.center_y))
+        """计算固定翼飞机角速度控制命令，考虑相机安装角度"""
+        # 计算目标偏离中心的像素距离
+        error_x = target_x - self.center_x  # 水平偏差（像素）
+        error_y = target_y - self.center_y  # 垂直偏差（像素）
         
-        # V尾+副翼固定翼飞机姿态角控制逻辑
-        # 1. 横滚角：副翼主要用于横滚稳定，小幅辅助转向
-        roll_angle = -normalized_x * self.max_roll_angle * self.roll_rate_gain * 0.3  # 降低副翼作用，仅辅助
+        # 将像素偏差转换为相机坐标系下的角度偏差
+        angle_error_x = (error_x / (self.image_width / 2)) * (self.camera_fov_horizontal / 2)
+        angle_error_y = (error_y / (self.image_height / 2)) * (self.camera_fov_vertical / 2)
         
-        # 2. 俯仰角：目标在上下时通过V尾控制俯仰  
-        pitch_angle = -normalized_y * self.max_pitch_rate * self.pitch_rate_gain  # 负号因为图像坐标系
+        # 考虑相机安装角度，将相机坐标系的角度偏差转换为飞机机体坐标系
+        # 这里简化处理，主要考虑相机俯仰安装角度的影响
         
-        # 3. 偏航角：V尾主要转向方式，目标左右偏移时控制偏航
-        yaw_angle = -normalized_x * self.max_yaw_rate * self.yaw_rate_gain  # V尾差动控制偏航转向
+        # 如果相机向下倾斜安装（如底部向下30度），需要进行坐标变换
+        if abs(self.camera_tilt_angle) > 0.1:  # 如果有明显的俯仰安装角度
+            # 相机向下倾斜时，图像中的垂直偏差需要分解到飞机的俯仰和前进方向
+            cos_tilt = math.cos(math.radians(self.camera_tilt_angle))
+            sin_tilt = math.sin(math.radians(self.camera_tilt_angle))
+            
+            # 转换后的角度偏差
+            transformed_pitch_error = angle_error_y * cos_tilt
+            # 水平偏差基本不受俯仰安装角度影响
+            transformed_yaw_error = angle_error_x
+        else:
+            # 相机水平安装，直接使用原始角度偏差
+            transformed_pitch_error = angle_error_y
+            transformed_yaw_error = angle_error_x
         
-        # 返回姿态角参数：roll_angle, pitch_angle, yaw_angle, thrust
-        return roll_angle, pitch_angle, yaw_angle, self.thrust
+        # 比例控制：角速度 = Kp × 角度误差
+        
+        # 1. 横滚角速度：副翼辅助转向（V尾飞机副翼作用较小）
+        roll_rate = -transformed_yaw_error * self.roll_rate_gain * 0.3
+        
+        # 2. 俯仰角速度：V尾控制俯仰
+        pitch_rate = -transformed_pitch_error * self.pitch_rate_gain
+        
+        # 3. 偏航角速度：V尾主要转向方式
+        yaw_rate = -transformed_yaw_error * self.yaw_rate_gain
+        
+        # 限制最大角速度
+        roll_rate = max(-self.max_roll_rate, min(self.max_roll_rate, roll_rate))
+        pitch_rate = max(-self.max_pitch_rate, min(self.max_pitch_rate, pitch_rate))
+        yaw_rate = max(-self.max_yaw_rate, min(self.max_yaw_rate, yaw_rate))
+        
+        # 返回角速度参数（单位：度/秒）
+        return roll_rate, pitch_rate, yaw_rate, self.thrust
