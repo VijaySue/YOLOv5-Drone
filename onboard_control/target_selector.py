@@ -33,7 +33,7 @@ class TargetSelector:
                 bbox = target.rois[0].rect
                 confidence = getattr(target, 'score', 1.0)
                 
-                # 检查类别ID是否在目标列表中
+                # 验证目标类别
                 if target.type in self.target_classes:
                     valid_targets.append({
                         'x': bbox.x_offset + bbox.width // 2,
@@ -63,6 +63,6 @@ class TargetSelector:
             return max(valid_targets, key=lambda t: t['width'] * t['height'])
         elif strategy == 'confidence':
             return max(valid_targets, key=lambda t: t['confidence'])
-        else:  # 'nearest' - 默认选择最接近中心的目标
+        else:  # 默认策略：选择最接近中心的目标
             return min(valid_targets, 
                       key=lambda t: ((t['x'] - self.center_x)**2 + (t['y'] - self.center_y)**2)**0.5)

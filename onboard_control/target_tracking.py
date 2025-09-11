@@ -10,7 +10,7 @@ class TargetTracker:
                  roll_rate_gain: float = 2.0, pitch_rate_gain: float = 1.5, yaw_rate_gain: float = 1.0, thrust: float = 0.7,
                  camera_fov_horizontal: float = 60.0, camera_fov_vertical: float = 45.0,
                  camera_tilt_angle: float = 0.0):
-        """初始化目标跟踪器（标准固定翼飞机控制）"""
+        """初始化目标跟踪器"""
         self.image_width = image_width
         self.image_height = image_height
 
@@ -30,53 +30,49 @@ class TargetTracker:
         # 相机参数
         self.camera_fov_horizontal = camera_fov_horizontal
         self.camera_fov_vertical = camera_fov_vertical
-        self.camera_tilt_angle = camera_tilt_angle  # 俯仰安装角度（向下为正）
+        self.camera_tilt_angle = camera_tilt_angle  # 相机俯仰安装角度，向下为正
 
     def calculate_control_command(self, target_x, target_y):
-        """计算标准固定翼飞机角速度控制命令（横滚转向），考虑相机安装角度"""
+        """计算固定翼飞机角速度控制命令"""
         # 计算目标偏离中心的像素距离
-        error_x = target_x - self.center_x  # 水平偏差（像素，右为正）
-        error_y = target_y - self.center_y  # 垂直偏差（像素，下为正）
+        error_x = target_x - self.center_x  # 水平偏差，像素单位，右为正
+        error_y = target_y - self.center_y  # 垂直偏差，像素单位，下为正
         
         # 将像素偏差转换为相机坐标系下的角度偏差
         angle_error_x = (error_x / (self.image_width / 2)) * (self.camera_fov_horizontal / 2)
         angle_error_y = (error_y / (self.image_height / 2)) * (self.camera_fov_vertical / 2)
         
-        # 考虑相机安装角度，将相机坐标系的角度偏差转换为飞机机体坐标系
-        # 这里简化处理，主要考虑相机俯仰安装角度的影响
-        
-        # 如果相机向下倾斜安装（如底部向下30度），需要进行坐标变换
-        if abs(self.camera_tilt_angle) > 0.1:  # 如果有明显的俯仰安装角度
-            # 相机向下倾斜时，图像中的垂直偏差需要分解到飞机的俯仰和前进方向
+        # 考虑相机安装角度进行坐标系转换
+        if abs(self.camera_tilt_angle) > 0.1:  # 存在明显的俯仰安装角度
+            # 相机倾斜安装时的坐标变换
             cos_tilt = math.cos(math.radians(self.camera_tilt_angle))
             
-            # 转换后的角度偏差
+            # 坐标变换后的角度偏差
             transformed_pitch_error = angle_error_y * cos_tilt
-            # 水平偏差基本不受俯仰安装角度影响
+            # 水平偏差不受俯仰安装角度影响
             transformed_roll_error = angle_error_x
         else:
-            # 相机水平安装，直接使用原始角度偏差
+            # 相机水平安装时直接使用原始角度偏差
             transformed_pitch_error = angle_error_y
             transformed_roll_error = angle_error_x
         
-        # 比例控制：角速度 = Kp × 角度误差
+        # 比例控制计算
         
-        # 1. 横滚角速度：主要转向控制方式（标准固定翼）
-        # 目标在右边（error_x > 0）时，向右横滚（正roll_rate）
+        # 横滚角速度控制
+        # 目标在右边时向右横滚
         roll_rate = transformed_roll_error * self.roll_rate_gain
         
-        # 2. 俯仰角速度：升降舵控制俯仰
-        # 目标在图像下方（error_y > 0）时，需要向下俯仰来让目标回到中心
-        # 注意：具体符号需要根据相机安装方向和坐标系调整
+        # 俯仰角速度控制
+        # 目标在图像下方时向下俯仰使目标回到中心
         pitch_rate = transformed_pitch_error * self.pitch_rate_gain
         
-        # 3. 偏航角速度：方向舵辅助协调转弯，保持为0
-        yaw_rate = 0.0  # 标准固定翼主要靠横滚转弯，偏航保持为0
+        # 偏航角速度控制
+        yaw_rate = 0.0  # 固定翼主要靠横滚转弯，偏航保持为零
         
         # 限制最大角速度
         roll_rate = max(-self.max_roll_rate, min(self.max_roll_rate, roll_rate))
         pitch_rate = max(-self.max_pitch_rate, min(self.max_pitch_rate, pitch_rate))
         yaw_rate = max(-self.max_yaw_rate, min(self.max_yaw_rate, yaw_rate))
         
-        # 返回角速度参数（单位：度/秒）
+        # 返回角速度控制参数，单位度每秒
         return roll_rate, pitch_rate, yaw_rate, self.thrust

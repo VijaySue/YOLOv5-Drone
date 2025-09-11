@@ -33,10 +33,10 @@ def main():
     
     logging.info("启动无人机控制系统...")
     
-    # 创建PX4连接器
+    # 初始化PX4连接器
     px4 = PX4Connector(config)
     
-    # 设置串口连接URL (使用配置文件中的高波特率)
+    # 设置串口连接URL
     connection_url = config['connection_url_serial_linux']
     px4.set_connection_url_direct(connection_url)
     
@@ -46,7 +46,7 @@ def main():
         # 初始化ROS2
         rclpy.init()
         
-        # 创建控制器
+        # 初始化无人机控制器
         controller = DroneController(config, px4)
         
         # 设置信号处理
@@ -70,13 +70,13 @@ def main():
                 controller.shutdown()
                 controller.destroy_node()
             except Exception as e:
-                logging.error(f"关闭控制器时出错: {e}")
+                logging.error(f"关闭控制器时出错：{e}")
         
         if rclpy.ok():
             try:
                 rclpy.shutdown()
             except Exception as e:
-                logging.error(f"关闭ROS2时出错: {e}")
+                logging.error(f"关闭ROS2时出错：{e}")
         
         logging.info("系统已关闭")
 

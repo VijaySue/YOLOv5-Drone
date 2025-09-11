@@ -18,7 +18,7 @@ class DroneController(Node):
         # 配置
         self.config = config or SYSTEM_CONFIG
         
-        # 使用传入的PX4连接器或创建新的
+        # 初始化PX4连接器
         self.px4_connector = px4_connector if px4_connector else PX4Connector(config=self.config)
         
         # 初始化控制管理器
@@ -32,7 +32,7 @@ class DroneController(Node):
         
         # 订阅目标检测话题
         self.detection_topic = self.config.get('detection_topic', '/hobot_dnn_detection')
-        self.get_logger().info(f"订阅目标检测话题: {self.detection_topic}")
+        self.get_logger().info(f"订阅目标检测话题：{self.detection_topic}")
         
         # 创建订阅
         self.detection_sub = self.create_subscription(

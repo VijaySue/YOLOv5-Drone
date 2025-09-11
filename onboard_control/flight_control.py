@@ -48,7 +48,7 @@ class ControlManager:
         
         # 控制时间记录
         self.last_control_time = 0
-        self.min_control_interval = 0.05  # 最小控制间隔50ms
+        self.min_control_interval = 0.05  # 最小控制间隔，单位秒
         
         # 设置飞行模式变化回调
         self.px4_connector.set_flight_mode_callback(self.on_flight_mode_changed)
@@ -64,9 +64,9 @@ class ControlManager:
         self.is_rtl_mode = "RETURN_TO_LAUNCH" in self.current_flight_mode
         
         if self.is_rtl_mode:
-            self.logger.warn("⚠️ RETURN_TO_LAUNCH模式，停止发送控制命令")
+            self.logger.warn("返航模式激活，停止发送控制命令")
         else:
-            self.logger.info("✅ 正常模式，可以发送控制命令")
+            self.logger.info("正常飞行模式，可以发送控制命令")
     
     def update_target(self, target: Optional[Dict]):
         """更新当前目标
@@ -97,38 +97,38 @@ class ControlManager:
             # 频率限制检查
             current_time = time.time()
             if current_time - self.last_control_time < self.min_control_interval:
-                return  # 跳过此次控制，避免频率过高
+                return  # 跳过此次控制以限制发送频率
             
             # 计算控制命令
             roll_rate, pitch_rate, yaw_rate, thrust = self.tracker.calculate_control_command(
                 self.current_target['x'], self.current_target['y']
             )
             
-            # 发送控制命令（非阻塞方式）
+            # 发送控制命令
             try:
-                # 直接调用异步发送，不等待结果
+                # 异步发送控制命令
                 self.px4_connector.send_attitude_rate_command_async(
                     roll_rate, pitch_rate, yaw_rate, thrust
                 )
                 
                 # 更新控制时间
                 self.last_control_time = current_time
-                self.logger.debug(f"📤 角速度命令已发送: roll={roll_rate:.1f}°/s, pitch={pitch_rate:.1f}°/s, yaw={yaw_rate:.1f}°/s, thrust={thrust:.2f}")
+                self.logger.debug(f"角速度命令已发送：roll={roll_rate:.1f}°/s, pitch={pitch_rate:.1f}°/s, yaw={yaw_rate:.1f}°/s, thrust={thrust:.2f}")
                 
             except Exception as e:
-                self.logger.warn(f"❌ 控制命令发送失败: {e}")
+                self.logger.warn(f"控制命令发送失败：{e}")
     
     def send_stop_command(self):
         """发送停止指令"""
         if self.px4_connected:
-            # 发送零角速度命令（非阻塞）
+            # 发送零角速度命令
             try:
                 self.px4_connector.send_attitude_rate_command_async(
                     0, 0, 0, self.config['emergency_thrust']
                 )
-                self.logger.info("✅ 停止指令已发送")
+                self.logger.info("停止指令已发送")
             except Exception as e:
-                self.logger.error(f"发送停止指令失败: {e}")
+                self.logger.error(f"发送停止指令失败：{e}")
     
     def shutdown(self):
         """关闭控制管理器"""
@@ -141,5 +141,5 @@ class ControlManager:
                 self.px4_connected = False
                 self.px4_connector.stop_mavsdk_server()
             except Exception as e:
-                self.logger.error(f"关闭过程中出错: {e}")
+                self.logger.error(f"关闭过程中出错：{e}")
     

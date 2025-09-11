@@ -42,7 +42,7 @@ class DetectionHandler:
         self.last_detection_time = time.time()
         
         if not msg.targets:
-            # 减少日志输出频率，避免事件积压
+            # 无目标时调用回调函数
             if self.target_callback:
                 self.target_callback(None)
             return
@@ -51,16 +51,16 @@ class DetectionHandler:
         valid_targets = self.target_selector.filter_valid_targets(msg.targets)
         
         if valid_targets:
-            # 减少日志频率，避免事件积压
+            # 记录检测到的有效目标数量
             self.logger.debug(f"检测到 {len(valid_targets)} 个有效目标")
             
             # 选择目标
             selected_target = self.target_selector.select_target(valid_targets, self.target_selection)
             
             if selected_target:
-                self.logger.debug(f"选中目标: x={selected_target['x']}, y={selected_target['y']}, 类型={selected_target['class_id']}")
+                self.logger.debug(f"选中目标：x={selected_target['x']}, y={selected_target['y']}, 类型={selected_target['class_id']}")
                 
-                # 调用回调函数
+                # 通知目标选中
                 if self.target_callback:
                     self.target_callback(selected_target)
             else:

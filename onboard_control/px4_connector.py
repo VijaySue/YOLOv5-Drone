@@ -20,12 +20,12 @@ class PX4Connector:
         self.drone = System()
         self.connected = False
         self.mavsdk_server_process = None
-        self.connection_url = 'udp://:14540'  # 默认值，将被set_connection_url覆盖
+        self.connection_url = 'udp://:14540'  # 默认连接地址
         self.logger = logging.getLogger(__name__)
-        self.event_loop = None  # 保存事件循环引用
-        self.loop_thread = None  # 保存事件循环线程引用
+        self.event_loop = None  # 事件循环引用
+        self.loop_thread = None  # 事件循环线程引用
         
-        # 从配置中读取限制参数（使用跟踪参数作为通用限制）
+        # 从配置中读取角速度限制参数
         self.max_roll_rate = config.get('tracking_max_roll_rate', 45.0)
         self.max_pitch_rate = config.get('tracking_max_pitch_rate', 30.0)
         self.max_yaw_rate = config.get('tracking_max_yaw_rate', 30.0)
@@ -37,7 +37,7 @@ class PX4Connector:
     def set_connection_url(self, connection_type: str, device: str = None):
         """设置连接URL"""
         if connection_type == 'serial':
-            self.connection_url = f'serial://{device}:921600'  # 使用高波特率921600
+            self.connection_url = f'serial://{device}:921600'  # 串口连接，高波特率
     
     def set_connection_url_direct(self, connection_url: str):
         """直接设置连接URL"""
@@ -49,7 +49,7 @@ class PX4Connector:
             return True
         
         try:
-            # 使用Linux系统的MAVSDK服务器
+            # MAVSDK服务器路径
             mavsdk_server_path = "/usr/local/lib/python3.8/dist-packages/mavsdk/bin/mavsdk_server"
             
             if not os.path.exists(mavsdk_server_path):
@@ -67,9 +67,9 @@ class PX4Connector:
             )
             
             # 等待服务器启动
-            time.sleep(0.5)  # 进一步减少等待时间到0.5秒
+            time.sleep(0.5)  # 等待服务器初始化
             
-            # 检查进程是否还在运行
+            # 检查服务器进程状态
             if self.mavsdk_server_process.poll() is None:
                 self.logger.info("MAVSDK服务器启动成功")
                 return True
@@ -170,15 +170,15 @@ class PX4Connector:
                     
                     # 等待飞控数据初始化
                     self.logger.info("等待飞控数据初始化...")
-                    await asyncio.sleep(0.2)  # 减少到0.2秒，最小化初始化等待
+                    await asyncio.sleep(0.2)  # 等待数据初始化完成
                     
-                    # 启动飞行模式监听任务
+                    # 启动飞行模式监听
                     asyncio.create_task(self._monitor_flight_mode())
                     self.logger.info("飞行模式监听已启动")
                     
                     break
                 
-                # 检查超时
+                # 连接超时检查
                 if time.time() - start_time > max_wait_time:
                     self.logger.error("连接超时")
                     return False
@@ -219,15 +219,15 @@ class PX4Connector:
                 self.logger.error("事件循环不可用")
                 return False
             
-            # 检查事件循环是否正在运行
+            # 检查事件循环状态
             if not self.event_loop.is_running():
                 self.logger.error("事件循环未运行")
                 return False
             
-            # 创建Future对象
+            # 创建异步任务
             future = asyncio.run_coroutine_threadsafe(coro, self.event_loop)
             
-            # 等待结果，设置较短超时
+            # 等待执行结果
             result = future.result(timeout=0.5)
             return result
         except asyncio.TimeoutError:
@@ -258,7 +258,7 @@ class PX4Connector:
                 roll_rate, pitch_rate, yaw_rate, thrust
             )
             
-            # 非阻塞方式提交任务到事件循环
+            # 提交异步任务到事件循环
             if self.event_loop and self.event_loop.is_running():
                 asyncio.run_coroutine_threadsafe(
                     self._send_attitude_rate_command_async(roll_rate_limited, pitch_rate_limited, yaw_rate_limited, thrust_limited),
@@ -270,12 +270,12 @@ class PX4Connector:
     async def _send_attitude_rate_command_async(self, roll_rate: float, pitch_rate: float, yaw_rate: float, thrust: float) -> bool:
         """异步发送角速度控制命令（优化版本）"""
         try:
-            # 快速检查Offboard模式
+            # 检查Offboard模式状态
             if self.current_flight_mode != "OFFBOARD":
                 if not await self._ensure_offboard_mode():
                     return False
             
-            # 发送角速度命令（减少日志输出）
+            # 发送角速度命令
             attitude_rate_cmd = AttitudeRate(roll_rate, pitch_rate, yaw_rate, thrust)
             await self.drone.offboard.set_attitude_rate(attitude_rate_cmd)
             
@@ -288,15 +288,14 @@ class PX4Connector:
     async def _ensure_offboard_mode(self) -> bool:
         """确保飞机处于Offboard模式（高性能版本）"""
         try:
-            # 快速检查当前飞行模式
+            # 检查当前飞行模式
             if self.current_flight_mode == "OFFBOARD":
                 return True
             
-            # 如果不是OFFBOARD模式，直接发送setpoint并启动
-            # 跳过解锁检查，假设飞机已经解锁（减少遥测查询延时）
+            # 切换到OFFBOARD模式
             self.logger.debug(f"切换到OFFBOARD模式: {self.current_flight_mode} -> OFFBOARD")
             
-            # 发送初始setpoint（必须在启动Offboard前发送）
+            # 发送初始控制点
             await self.drone.offboard.set_attitude_rate(
                 AttitudeRate(0.0, 0.0, 0.0, 0.3)
             )
@@ -304,7 +303,7 @@ class PX4Connector:
             # 启动Offboard模式
             await self.drone.offboard.start()
             
-            self.logger.info("✅ Offboard模式已启动")
+            self.logger.info("Offboard模式已启动")
             return True
             
         except Exception as e:
